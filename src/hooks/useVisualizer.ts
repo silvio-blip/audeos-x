@@ -252,6 +252,9 @@ export function useVisualizer(): VisualizerControls {
   const beatKickRef = useRef<number>(0);
   const lastHitRef = useRef<number>(-9);
   const prevEnergyRef = useRef<number>(0);
+  const rawEnergyRef = useRef<number>(0);
+  const rawValidRef = useRef<boolean>(false);
+  const parCalmRef = useRef<number>(1);
   const prevSynthBeatRef = useRef<number>(0);
   const pendingHitRef = useRef<boolean>(false);
   const ringSmoothRef = useRef<Float32Array>(new Float32Array(512));
@@ -393,7 +396,7 @@ export function useVisualizer(): VisualizerControls {
       const src = actxRef.current.createMediaElementSource(audioRef.current!);
       const analyser = actxRef.current.createAnalyser();
       analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.45;
+      analyser.smoothingTimeConstant = 0.3;
       const streamDest = actxRef.current.createMediaStreamDestination();
       src.connect(analyser);
       analyser.connect(actxRef.current.destination);
@@ -459,7 +462,7 @@ export function useVisualizer(): VisualizerControls {
   const drawBackground = (ctx: CanvasRenderingContext2D, time: number) => {
     const st = stateRef.current;
     const canvas = canvasRef.current!;
-    const W = canvas.width, H = canvas.height, M = 36;
+    const W = canvas.width, H = canvas.height, M = 110;
     if (bgCanvasRef.current && bgCanvasRef.current.width === W && bgCanvasRef.current.height === H) {
       ctx.drawImage(bgCanvasRef.current, -M, -M, W + M * 2, H + M * 2);
       ctx.fillStyle = `rgba(4,4,9,${st.bgDim})`;
@@ -1273,6 +1276,8 @@ export function useVisualizer(): VisualizerControls {
     beatKickRef.current = 0;
     pendingHitRef.current = false;
     prevEnergyRef.current = 0;
+    rawEnergyRef.current = 0;
+    rawValidRef.current = false;
   };
 
   const resetSim = () => {
@@ -1280,6 +1285,7 @@ export function useVisualizer(): VisualizerControls {
     rotationRef.current = 0;
     camZoomRef.current = 1;
     parXRef.current = 0; parYRef.current = 0;
+    parCalmRef.current = 1;
     beatPulseRef.current = 0;
     ringFastRef.current = 0;
     lastHitRef.current = -9;
@@ -1304,6 +1310,23 @@ export function useVisualizer(): VisualizerControls {
     if (!freqDataRef.current) freqDataRef.current = new Uint8Array(1024);
     if (!timeDataRef.current) timeDataRef.current = new Uint8Array(2048);
     computeFrameBytes(mono, Math.floor(t * sr), freqScratchRef.current);
+    // Energia de graves SEM smoothing (bytes crus): o detetor de impactos lê daqui para
+    // disparar no passo em que a batida está centrada na janela, sem o atraso do sm abaixo.
+    {
+      const raw = freqScratchRef.current;
+      const binHz = sr / 2048;
+      const pk = (fMin: number, fMax: number) => {
+        const a = clamp(Math.round(fMin / binHz), 1, raw.length - 1);
+        const b = Math.max(a + 1, clamp(Math.round(fMax / binHz), 1, raw.length - 1));
+        let m = 0;
+        for (let i = a; i < b; i++) if (raw[i] > m) m = raw[i];
+        return m / 255;
+      };
+      rawEnergyRef.current = clamp(
+        Math.pow(pk(20, 90), 1.15) * 1.55 * 0.72 +
+        Math.pow(pk(60, 170), 1.15) * 1.3 * 0.38, 0, 1);
+      rawValidRef.current = true;
+    }
     const sm = smPrevRef.current;
     if (!smInitRef.current) { sm.set(freqScratchRef.current); smInitRef.current = true; }
     else {
@@ -1378,9 +1401,17 @@ export function useVisualizer(): VisualizerControls {
     const camTarget = 1 + beatLvl * 0.022 * impact
       + clamp(levelsRef.current.ringDrive || 0, 0, 1) * 0.012 * (0.5 + impact * 0.5) + punch * 0.016 * (0.4 + impact * 0.6);
     camZoomRef.current = lerp(camZoomRef.current, camTarget, 1 - Math.exp(-dt * (camTarget > camZoomRef.current ? 18 : 7)));
-    const parTargetX = beatLvl * impact * 12 * Math.sin(time * 0.8) + (levelsRef.current.ringDrive || 0) * 5 * Math.sin(time * 0.23 + 1.7);
-    const parTargetY = beatLvl * impact * 9 * Math.cos(time * 0.63) + (levelsRef.current.ringDrive || 0) * 4 * Math.cos(time * 0.19);
-    const parK = 1 - Math.exp(-dt * 6);
+    // Parallax inverso ao beat: amplitude máxima nos trechos calmos/sem batida forte
+    // (calm→1) e mínima quando o beat domina (calm→0), seguindo LENTAMENTE a intensidade
+    // para a câmara "respirar" em vez de saltar a cada impacto.
+    const intensity = clamp(beatLvl * 0.72 + clamp(levelsRef.current.ringDrive || 0, 0, 1) * 0.38, 0, 1);
+    parCalmRef.current = lerp(parCalmRef.current, 1 - intensity, 1 - Math.exp(-dt * 2.2));
+    const calm = parCalmRef.current;
+    const ampX = (10 + 82 * calm) * (0.5 + 0.5 * impact);
+    const ampY = ampX * 0.72;
+    const parTargetX = clamp(ampX * (Math.sin(time * 0.55) * 0.78 + Math.sin(time * 0.21 + 1.3) * 0.5) + beatLvl * impact * 5 * Math.sin(time * 0.8), -118, 118);
+    const parTargetY = clamp(ampY * (Math.cos(time * 0.47) * 0.78 + Math.cos(time * 0.17 + 0.6) * 0.5) + beatLvl * impact * 4 * Math.cos(time * 0.63), -110, 110);
+    const parK = 1 - Math.exp(-dt * 5);
     parXRef.current = lerp(parXRef.current, parTargetX, parK);
     parYRef.current = lerp(parYRef.current, parTargetY, parK);
   };
@@ -1399,19 +1430,25 @@ export function useVisualizer(): VisualizerControls {
     if (beatSlowRef.current === null) beatSlowRef.current = energy;
     beatSlowRef.current = lerp(beatSlowRef.current, energy, 1 - Math.exp(-dt * 1.6));
     beatPulseRef.current *= Math.exp(-dt * 7);
-    const flux = energy - beatSlowRef.current;
-    if (flux > 0.05) beatPulseRef.current = clamp(beatPulseRef.current + flux * 4.2, 0, 1);
-    // Impacto detetado neste passo: fluxo lento e salto passo-a-passo disparam o hit já.
-    const frameFlux = energy - prevEnergyRef.current;
-    prevEnergyRef.current = energy;
-    if ((flux > 0.055 || frameFlux > 0.05) && time - lastHitRef.current > 0.12) pendingHitRef.current = true;
-    ringFastRef.current = lerp(ringFastRef.current, energy, energy > ringFastRef.current ? 1 - Math.exp(-dt * 40) : 1 - Math.exp(-dt * 10));
+    // Deteção rápida: mistura a energia crua (sem smoothing) por cima da suavizada.
+    // A janela FFT está centrada em t, por isso o pico cru cai no passo da batida
+    // (nearest-step da grelha 1/60) e o pulso dispara nesse mesmo passo.
+    const detEnergy = rawValidRef.current
+      ? Math.max(energy, clamp(rawEnergyRef.current * s * 1.15, 0, 1))
+      : energy;
+    const flux = detEnergy - beatSlowRef.current;
+    if (flux > 0.04) beatPulseRef.current = clamp(beatPulseRef.current + flux * 4.2, 0, 1);
+    const frameFlux = detEnergy - prevEnergyRef.current;
+    prevEnergyRef.current = detEnergy;
+    if ((flux > 0.045 || frameFlux > 0.035) && time - lastHitRef.current > 0.12) pendingHitRef.current = true;
+    ringFastRef.current = lerp(ringFastRef.current, detEnergy, detEnergy > ringFastRef.current ? 1 - Math.exp(-dt * 90) : 1 - Math.exp(-dt * 10));
 
-    // Smoothing de níveis independente de fps
+    // Smoothing de níveis independente de fps; graves com ataque rápido (pulso sem atraso)
+    const kUpLow = 1 - Math.exp(-dt * 90);
     const kUp = 1 - Math.exp(-dt * 30);
     const kDown = 1 - Math.exp(-dt * 10);
-    levelsRef.current.bass = lerp(levelsRef.current.bass, tb, tb > levelsRef.current.bass ? kUp : kDown);
-    levelsRef.current.sub = lerp(levelsRef.current.sub, tsub, tsub > levelsRef.current.sub ? kUp : kDown);
+    levelsRef.current.bass = lerp(levelsRef.current.bass, tb, tb > levelsRef.current.bass ? kUpLow : kDown);
+    levelsRef.current.sub = lerp(levelsRef.current.sub, tsub, tsub > levelsRef.current.sub ? kUpLow : kDown);
     levelsRef.current.mid = lerp(levelsRef.current.mid, tm, tm > levelsRef.current.mid ? kUp : kDown);
     levelsRef.current.treble = lerp(levelsRef.current.treble, tt, tt > levelsRef.current.treble ? kUp : kDown);
     levelsRef.current.level = (levelsRef.current.bass * 0.55 + levelsRef.current.mid * 0.3 + levelsRef.current.treble * 0.15);
@@ -1511,8 +1548,13 @@ export function useVisualizer(): VisualizerControls {
       // Prévia na MESMA grelha fixa 1/60 da exportação: o estado ao chegar ao instante t é função
       // apenas do nº de passos, nunca do jitter do rAF — prévia a tocar == frame exportado.
       const mono = decMono(dec);
-      const mediaT = audio?.currentTime || 0;
       const playing = !!audio && !audio.paused && !audio.ended;
+      // Compensação da latência de saída só a tocar: o som da batida ouve-se L ms depois
+      // de currentTime lá chegar, por isso o visual mostra o conteúdo de (mediaT - L) para
+      // o pulso coincidir com o que se ouve. Em pausa (e na exportação) a grelha é exata.
+      const actx = actxRef.current;
+      const lat = playing && actx ? clamp((actx.outputLatency || 0) + (actx.baseLatency || 0), 0, 0.05) : 0;
+      const mediaT = Math.max(0, (audio?.currentTime || 0) - lat);
       const targetK = Math.max(0, Math.floor(mediaT / SIM_H + 1e-4));
       const drift = targetK - simStepRef.current;
       if (drift < 0 || drift > 180) {
@@ -1562,6 +1604,7 @@ export function useVisualizer(): VisualizerControls {
       analyserRef.current.getByteTimeDomainData(timeDataRef.current!);
       activeSrRef.current = actxRef.current?.sampleRate || 0;
       virtualTimeRef.current = ts / 1000;
+      rawValidRef.current = false;
       stepReal(wallDt, ts / 1000, wallDt);
       drawFrame(ts / 1000);
     } else {
@@ -2116,14 +2159,99 @@ export function useVisualizer(): VisualizerControls {
       setProgress('Concluído', 1);
     };
 
-    // Sem fallback de gravação em tempo real: a exportação é sempre offline (WebCodecs) —
-    // gravar a tela trava o ecrã, por isso codecs indisponíveis resultam em erro explícito.
+    // Fallback em tempo real — SÓ quando WebCodecs/H.264 está indisponível (ex.: Safari
+    // antigo, Firefox sem encoder, telemóveis): grava o canvas via captureStream +
+    // MediaRecorder (MP4 quando o motor aceita, senão WebM) a tocar o áudio uma vez.
+    // Mais lento (duração real do áudio) e pode travar com a aba em segundo plano, mas
+    // exporta em QUALQUER aparelho com MediaRecorder. O caminho principal continua offline.
+    const runRealtime = async () => {
+      if (!('MediaRecorder' in window) || typeof (canvas as any).captureStream !== 'function') {
+        throw new Error('WebCodecs nem MediaRecorder disponíveis neste navegador.');
+      }
+      ensureGraph();
+      canvas.width = w; canvas.height = h;
+      renderBackgroundCanvas();
+      smokeCanvasRef.current = null;
+      bgGradRef.current = null;
+      vignetteRef.current = null;
+      exportActiveRef.current = false; // o loop de prévia tem de continuar a desenhar
+      resetSim();
+
+      const audio = audioRef.current!;
+      const prevLoop = audio.loop;
+      audio.loop = false;
+      audio.pause();
+      audio.currentTime = startSec;
+      await sleep(80);
+
+      const canvasStream = (canvas as any).captureStream(fps);
+      const tracks = [...canvasStream.getVideoTracks()];
+      if (streamDestRef.current && audio.src) tracks.push(...streamDestRef.current.stream.getAudioTracks());
+      const stream = new MediaStream(tracks);
+      const mime = pickMime();
+      let rec: MediaRecorder;
+      try {
+        rec = new MediaRecorder(stream, {
+          mimeType: mime || undefined,
+          videoBitsPerSecond: videoBitrateFor(w, h, fps),
+          audioBitsPerSecond: 256_000,
+        });
+      } catch { rec = new MediaRecorder(stream); }
+      recorderRef.current = rec; // cancelExport consegue parar esta gravação
+
+      const chunks: Blob[] = [];
+      rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      const stopped = new Promise<void>((resolve) => { rec.onstop = () => resolve(); });
+
+      setProgress('A gravar em tempo real…', 0.02);
+      rec.start(250);
+      try {
+        await audio.play();
+        const span = Math.max(0.1, endSec - startSec);
+        await new Promise<void>((resolve) => {
+          const iv = setInterval(() => {
+            const ct = audio.currentTime;
+            setProgress('A gravar em tempo real…', 0.03 + 0.93 * clamp((ct - startSec) / span, 0, 1));
+            if (cancelExportRef.current || audio.ended || ct >= endSec - 0.04) {
+              clearInterval(iv);
+              resolve();
+            }
+          }, 120);
+        });
+      } finally {
+        try { audio.pause(); } catch { /* noop */ }
+        audio.loop = prevLoop;
+        if (rec.state !== 'inactive') { try { rec.stop(); } catch { /* noop */ } }
+      }
+      await stopped;
+      if (cancelExportRef.current) throw new Error('cancelled');
+      const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
+      const ext = type.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type });
+      if (blob.size < 1024) throw new Error('ficheiro vazio');
+      downloadBlob(blob, `audeo-x-${Date.now()}.${ext}`);
+      setProgress('Concluído', 1);
+    };
+
     try {
       const hasCodecs = typeof (window as any).VideoEncoder !== 'undefined'
         && typeof (window as any).AudioEncoder !== 'undefined'
         && typeof (window as any).VideoFrame !== 'undefined';
-      if (!hasCodecs) throw new Error('WebCodecs não suportado neste navegador.');
-      await runCodecs();
+      if (hasCodecs) {
+        try {
+          await runCodecs();
+        } catch (e) {
+          if (cancelExportRef.current || (e instanceof Error && e.message === 'cancelled')) throw e;
+          console.warn('[export] caminho WebCodecs falhou — a tentar gravação em tempo real:', e);
+          try { encodersRef.current.v?.close(); } catch { /* noop */ }
+          try { encodersRef.current.a?.close(); } catch { /* noop */ }
+          encodersRef.current = { v: null, a: null };
+          exportActiveRef.current = false;
+          await runRealtime();
+        }
+      } else {
+        await runRealtime();
+      }
       exportActiveRef.current = false;
       rngRef.current = Math.random;
       restoreCanvas();
@@ -2144,8 +2272,8 @@ export function useVisualizer(): VisualizerControls {
       if (cancelled) {
         fail('Exportação cancelada.');
       } else {
-        console.warn('[export] caminho WebCodecs falhou:', e);
-        fail('A exportação falhou neste navegador.');
+        console.warn('[export] WebCodecs e gravação em tempo real falharam:', e);
+        fail('A exportação falhou neste navegador (sem WebCodecs nem gravador).');
       }
     }
   }, [renderBackgroundCanvas]);
