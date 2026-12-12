@@ -930,9 +930,9 @@ export const Inicio = (): JSX.Element => {
         className={cn("editor-sidebar", isRail && "is-rail")}
         aria-label="Controles"
       >
-        <header className="editor-header flex items-start" aria-label="Áudeo">
+        <header className="editor-header flex items-start" aria-label="Àudeo">
           <h1 className="font-[Judson] text-[56.3px] font-normal leading-none text-black">
-            {isRail ? "Á" : "ÁUDEO"}
+            {isRail ? "À" : "ÀUDEO"}
           </h1>
           {!isRail && (
             <span className="ml-2 -mt-9 font-[Judson] text-[50.2px] text-black">

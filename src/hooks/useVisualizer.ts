@@ -1767,7 +1767,7 @@ export function useVisualizer(): VisualizerControls {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `pulse-studio-${Date.now()}.${ext}`;
+      a.download = `audeo-x-${Date.now()}.${ext}`;
       a.click();
       URL.revokeObjectURL(url);
       recorderRef.current = null;
@@ -2079,7 +2079,7 @@ export function useVisualizer(): VisualizerControls {
       if (cancelExportRef.current) throw new Error('cancelled');
       const blob = mux.finish();
       if (blob.size < 1024) throw new Error('ficheiro vazio');
-      downloadBlob(blob, `pulse-studio-${Date.now()}.mp4`);
+      downloadBlob(blob, `audeo-x-${Date.now()}.mp4`);
       setProgress('Concluído', 1);
     };
 
