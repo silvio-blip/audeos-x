@@ -32,12 +32,12 @@ export function useProfiles() {
     fetchProfile();
 
     // Escuta mudanças de auth para recarregar o perfil
-    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
         fetchProfile();
       }
     });
-    return () => sub?.unsubscribe();
+    return () => subscription?.unsubscribe?.();
   }, [supabase, fetchProfile]);
 
   // Salva preferências visuais do usuário
