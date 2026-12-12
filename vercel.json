@@ -1,0 +1,8 @@
+{
+  "trailingSlash": false,
+  "rewrites": [
+    { "source": "/termos", "destination": "/index.html" },
+    { "source": "/privacidade", "destination": "/index.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

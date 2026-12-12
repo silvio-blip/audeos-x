@@ -5,5 +5,5 @@ import { defineConfig } from "vite";
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   publicDir: "./static",
-  base: "./",
+  base: "/",
 }));

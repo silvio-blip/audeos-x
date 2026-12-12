@@ -1,4 +1,5 @@
 import { ChangeEvent, Fragment, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useVisualizer } from "../../hooks/useVisualizer";
 
 const visualSliders = [
@@ -972,6 +973,11 @@ export const Inicio = (): JSX.Element => {
             {SECTIONS.map((section) => (
               <Fragment key={section.id}>{sectionsContent[section.id]}</Fragment>
             ))}
+            <footer className="legal-links">
+              <Link to="/termos">Termos de Serviço</Link>
+              <span className="legal-sep" aria-hidden="true">·</span>
+              <Link to="/privacidade">Política de Privacidade</Link>
+            </footer>
           </div>
         )}
       </aside>

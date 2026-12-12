@@ -731,3 +731,34 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   .sidebar-collapsed .preview-content{top:50%;width:min(100vw,56.25dvh)}
   .preview-content>div{bottom:14px;left:14px}
 }
+
+/* Páginas legais (Termos de Serviço / Política de Privacidade) */
+.legal-page{min-height:100dvh;padding:28px 18px 52px;font-family:Karla,sans-serif;color:var(--morf-ink)}
+.legal-shell{max-width:840px;margin:0 auto;display:grid;gap:18px}
+.legal-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.legal-brand{font-family:Judson,Georgia,serif;font-size:30px;line-height:1;color:#16233B;text-shadow:1px 1px 0 rgba(255,255,255,.95)}
+.legal-brand b{color:#2563EB;font-weight:400}
+.legal-back{display:inline-flex;align-items:center;gap:8px;padding:10px 16px;text-decoration:none;font-weight:700;font-size:14px}
+.legal-title{font-size:34px;font-weight:800;letter-spacing:-.01em;color:#16233B;margin:0 0 6px}
+.legal-updated{color:var(--morf-muted);font-size:12.5px;margin:0}
+.legal-card{padding:30px 32px}
+.legal-card h2{font-size:19px;font-weight:700;margin:28px 0 8px;color:#22304A}
+.legal-card section:first-child h2{margin-top:0}
+.legal-card p{font-size:14.5px;line-height:1.75;color:#3D4E6B;margin:0 0 12px}
+.legal-card p:last-child{margin-bottom:0}
+.legal-card ul{padding-left:20px;list-style:disc;display:grid;gap:7px;margin:6px 0 14px}
+.legal-card li{font-size:14.5px;line-height:1.7;color:#3D4E6B}
+.legal-card strong{color:#22304A}
+.legal-cross{display:flex;gap:20px;justify-content:center;font-size:12.5px}
+.legal-cross a{color:var(--morf-muted);text-decoration:none}
+.legal-cross a:hover{color:#1D4ED8;text-decoration:underline}
+@media (max-width:700px){
+  .legal-page{padding:20px 14px 44px}
+  .legal-card{padding:20px}
+  .legal-title{font-size:28px}
+}
+/* Rodapé discreto da sidebar: links legais sem poluir a interface principal */
+.legal-links{display:flex;gap:9px;justify-content:center;align-items:center;padding:20px 0 6px;font-size:11.5px;color:var(--morf-muted)}
+.legal-links a{color:var(--morf-muted);text-decoration:none}
+.legal-links a:hover{color:#1D4ED8;text-decoration:underline}
+.legal-links .legal-sep{opacity:.55}
