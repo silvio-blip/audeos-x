@@ -2,6 +2,7 @@ import { ChangeEvent, Fragment, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createClient } from "@supabase/supabase-js";
 import { useVisualizer } from "../../hooks/useVisualizer";
+import { useProfiles } from "../../hooks/useProfiles";
 
 const visualSliders = [
   { label: "Sensibilidade do áudio", key: "sensitivity", min: 0.2, max: 3, step: 0.05, format: (v: number) => v.toFixed(2) + "×" },
@@ -539,8 +540,68 @@ export const Inicio = (): JSX.Element => {
 
   const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
+  const { profile, loading: profileLoading, savePreferences } = useProfiles();
+
   const [user, setUser] = useState<{ id: string; display_name: string; avatar_url: string; provider: string } | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+
+  // Aplica preferências salvas do perfil ao carregar o usuário
+  useEffect(() => {
+    if (profile?.preferences && typeof profile.preferences === "object") {
+      const p = profile.preferences;
+      if (p.mode) setMode(p.mode as any);
+      if (p.palette) setPalette(p.palette);
+      if (p.customColorA && p.customColorB) setCustomColors(p.customColorA, p.customColorB);
+      if (p.sensitivity !== undefined) setSensitivity(p.sensitivity);
+      if (p.bars !== undefined) setBars(p.bars);
+      if (p.brightness !== undefined) setBrightness(p.brightness);
+      if (p.pulse !== undefined) setPulse(p.pulse);
+      if (p.centerSize !== undefined) setCenterSize(p.centerSize);
+      if (p.rotationSpeed !== undefined) setRotationSpeed(p.rotationSpeed);
+      if (p.bgDim !== undefined) setBgDim(p.bgDim);
+      if (p.particles !== undefined) setParticles(p.particles);
+      if (p.particleCount !== undefined) setParticleCount(p.particleCount);
+      if (p.particleReactivity !== undefined) setParticleReactivity(p.particleReactivity);
+      if (p.particleStyle) setParticleStyle(p.particleStyle);
+      if (p.ring !== undefined) setRing(p.ring);
+      if (p.glow !== undefined) setGlow(p.glow);
+      if (p.mirror !== undefined) setMirror(p.mirror);
+      if (p.showTimer !== undefined) setShowTimer(p.showTimer);
+      if (p.timerPosition) setTimerPosition(p.timerPosition);
+    }
+  }, [profile, setMode, setPalette, setCustomColors, setSensitivity, setBars, setBrightness, setPulse, setCenterSize, setRotationSpeed, setBgDim, setParticles, setParticleCount, setParticleReactivity, setParticleStyle, setRing, setGlow, setMirror, setShowTimer, setTimerPosition]);
+
+  // Salva preferências sempre que o estado visual mudar (debounce simples via ref)
+  const prefsRef = useRef<Record<string, any>>({});
+  useEffect(() => {
+    if (!user) return;
+    const prefs = {
+      mode: visualState.mode,
+      palette: visualState.palette,
+      customColorA: visualState.customColorA,
+      customColorB: visualState.customColorB,
+      sensitivity: visualState.sensitivity,
+      bars: visualState.bars,
+      brightness: visualState.brightness,
+      pulse: visualState.pulse,
+      centerSize: visualState.centerSize,
+      rotationSpeed: visualState.rotationSpeed,
+      bgDim: visualState.bgDim,
+      particles: visualState.particles,
+      particleCount: visualState.particleCount,
+      particleReactivity: visualState.particleReactivity,
+      particleStyle: visualState.particleStyle,
+      ring: visualState.ring,
+      glow: visualState.glow,
+      mirror: visualState.mirror,
+      showTimer: visualState.showTimer,
+      timerPosition: visualState.timerPosition,
+    };
+    const key = JSON.stringify(prefs);
+    if (prefsRef.current === key) return;
+    prefsRef.current = key;
+    void savePreferences(prefs);
+  }, [user, visualState, savePreferences]);
 
   // Trata o callback do TikTok / Supabase: se houver access_token na URL, cria a sessão.
   useEffect(() => {

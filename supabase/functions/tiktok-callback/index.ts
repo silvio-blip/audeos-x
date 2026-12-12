@@ -112,6 +112,16 @@ serve(async (req) => {
       });
     }
 
+    // 3b. Upsert no perfil público (tabela profiles) para persistir preferências
+    await supabaseAdmin.from("profiles").upsert({
+      id: user.id,
+      tiktok_id: tiktokId,
+      display_name: displayName,
+      avatar_url: avatarUrl,
+      provider: "tiktok",
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "id" });
+
     // 4. Gera um magic link para obter tokens de sessão
     const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
       type: "magiclink",
