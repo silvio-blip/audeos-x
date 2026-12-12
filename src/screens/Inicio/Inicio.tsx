@@ -535,8 +535,7 @@ export const Inicio = (): JSX.Element => {
 
   const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
   const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-  const tiktokClientKey = import.meta.env.VITE_TIKTOK_CLIENT_KEY;
-  const tiktokCallbackUri = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-callback";
+  const tiktokCallbackUri = "https://audeos-x.vercel.app/auth/callback";
 
   const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
@@ -603,53 +602,59 @@ export const Inicio = (): JSX.Element => {
     void savePreferences(prefs);
   }, [user, visualState, savePreferences]);
 
-  // Trata o callback do TikTok / Supabase: se houver access_token na URL, cria a sessão.
+  // Trata o callback nativo do Supabase OAuth (tiktok, google, etc.)
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const accessToken = params.get("access_token");
-    const refreshToken = params.get("refresh_token");
-    const provider = params.get("provider");
-    const userId = params.get("user_id");
-    const displayName = params.get("display_name");
-    const avatarUrl = params.get("avatar_url");
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const accessToken = params.get("access_token") ?? hashParams.get("access_token");
+    const refreshToken = params.get("refresh_token") ?? hashParams.get("refresh_token");
 
-    if (accessToken && provider === "tiktok" && userId) {
+    if (accessToken) {
       setAuthLoading(true);
       supabase.auth.setSession(accessToken, refreshToken || "").then(async ({ data, error }) => {
         if (error) {
           console.error("[auth] setSession error:", error);
-        } else if (data.session) {
+        } else if (data?.session?.user) {
+          const u = data.session.user;
           setUser({
-            id: userId,
-            display_name: displayName || "Usuário TikTok",
-            avatar_url: avatarUrl || "",
-            provider: "tiktok",
+            id: u.id,
+            display_name: u.user_metadata?.display_name || "Usuário TikTok",
+            avatar_url: u.user_metadata?.avatar_url || "",
+            provider: u.user_metadata?.provider || "tiktok",
           });
         }
         setAuthLoading(false);
         // Limpa a URL sem recarregar a página
-        window.history.replaceState({}, document.title, window.location.pathname);
+        window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
       });
     } else {
       // Verifica se já há sessão ativa
       supabase.auth.getSession().then(({ data }) => {
-        if (data.session && data.user) {
+        if (data?.session?.user) {
+          const u = data.session.user;
           setUser({
-            id: data.user.id,
-            display_name: data.user.user_metadata?.display_name || "Usuário TikTok",
-            avatar_url: data.user.user_metadata?.avatar_url || "",
-            provider: data.user.user_metadata?.provider || "tiktok",
+            id: u.id,
+            display_name: u.user_metadata?.display_name || "Usuário TikTok",
+            avatar_url: u.user_metadata?.avatar_url || "",
+            provider: u.user_metadata?.provider || "tiktok",
           });
         }
       });
     }
   }, []);
 
-  const loginWithTikTok = () => {
-    const state = crypto.randomUUID();
-    sessionStorage.setItem("tiktok_oauth_state", state);
-    const authUrl = `https://www.tiktok.com/v2/auth/authorize/?client_key=${tiktokClientKey}&scope=user.info.basic&response_type=code&redirect_uri=${encodeURIComponent(tiktokCallbackUri)}&state=${state}`;
-    window.location.href = authUrl;
+  const loginWithTikTok = async () => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "tiktok",
+      options: {
+        redirectTo: tiktokCallbackUri,
+        scopes: "user.info.basic",
+      },
+    });
+    if (error) {
+      console.error("[auth] signInWithOAuth error:", error);
+      alert("Erro ao iniciar login com TikTok: " + error.message);
+    }
   };
 
   const logout = async () => {
