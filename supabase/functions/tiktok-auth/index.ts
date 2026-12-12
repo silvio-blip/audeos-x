@@ -1,6 +1,7 @@
 // Edge Function: tiktok-auth
 // Fluxo OAuth v2 do TikTok usando client_key (não client_id, não OIDC)
 // Rotas: ?action=login  |  ?action=callback
+// Público: não exige header de autorização
 
 import { serve } from "https://deno.land/std@0.176.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -15,14 +16,11 @@ const TIKTOK_CLIENT_SECRET = Deno.env.get("TIKTOK_CLIENT_SECRET");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 
-// Escopos exigidos pela missão
 const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
 
 function getFrontendUrl(req: Request): string {
-  // Prioriza o header de origem da requisição do frontend
   const origin = req.headers.get("origin") || "";
   if (origin) return origin;
-  // Fallback para variável de ambiente (produção)
   const envUrl = Deno.env.get("FRONTEND_URL");
   if (envUrl) return envUrl;
   return "http://localhost:5173";
@@ -38,15 +36,6 @@ function generateState(): string {
   return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function parseBody(text: string): Record<string, string> {
-  const params: Record<string, string> = {};
-  for (const pair of text.split("&")) {
-    const [k, v] = pair.split("=");
-    if (k) params[decodeURIComponent(k)] = decodeURIComponent(v || "");
-  }
-  return params;
-}
-
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -56,7 +45,6 @@ serve(async (req) => {
     const url = new URL(req.url);
     const action = url.searchParams.get("action") || "login";
 
-    // Validar credenciais
     if (!TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !SUPABASE_URL || !SVR_ROLE_KEY) {
       throw new Error("Credenciais do TikTok não configuradas nas Edge Functions");
     }
@@ -74,8 +62,6 @@ serve(async (req) => {
     if (action === "login") {
       const state = generateState();
 
-      // Armazenar state e redirect_uri temporariamente no sessionStorage via cookie
-      // O frontend recebe o state na URL do TikTok e valida no callback
       const authUrl =
         `https://www.tiktok.com/v2/auth/authorize/` +
         `?client_key=${encodeURIComponent(TIKTOK_CLIENT_KEY)}` +
@@ -83,9 +69,6 @@ serve(async (req) => {
         `&response_type=code` +
         `&redirect_uri=${encodeURIComponent(redirectUri)}` +
         `&state=${encodeURIComponent(state)}`;
-
-      // Definir cookie com state para validação no callback
-      const cookieValue = `tiktok_oauth_state=${state}; Path=/; Max-Age=600; SameSite=Lax`;
 
       return Response.redirect(authUrl, 302);
     }
@@ -97,10 +80,8 @@ serve(async (req) => {
       const code = url.searchParams.get("code");
       const error = url.searchParams.get("error");
       const errorDescription = url.searchParams.get("error_description");
-      const state = url.searchParams.get("state");
 
       if (error) {
-        const frontendUrl = getFrontendUrl(req);
         return Response.redirect(
           `${frontendUrl}/auth/callback?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorDescription || "")}`,
           302
@@ -180,7 +161,7 @@ serve(async (req) => {
         });
       }
 
-      // 4. Salva tokens do TikTok na tabela de perfis/tokens
+      // 4. Salva tokens do TikTok na tabela tiktok_tokens
       const expiresAt = tiktokExpiresIn ? Math.floor(Date.now() / 1000 + tiktokExpiresIn) : null;
 
       await supabaseAdmin.from("tiktok_tokens").upsert({
@@ -223,7 +204,6 @@ serve(async (req) => {
       });
       if (sessionRefreshToken) params.set("refresh_token", sessionRefreshToken);
 
-      const frontendUrl = getFrontendUrl(req);
       return Response.redirect(`${frontendUrl}/auth/callback?${params.toString()}`, 302);
     }
 

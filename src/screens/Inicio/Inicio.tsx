@@ -799,12 +799,11 @@ export const Inicio = (): JSX.Element => {
       const res = await fetch("https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-publish", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${session.access_token}`,
           "Content-Type": "application/x-www-form-urlencoded",
         },
         body: new URLSearchParams({
           user_id: user.id,
-          video_url: "", // Sem URL hospedada ainda — modo FILE_UPLOAD pendente
+          video_url: "",
           publish_mode: publishMode,
           title: videoTitle,
         }),
