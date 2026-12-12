@@ -14,6 +14,36 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
+// ---------- Extração de áudio de vídeo: AudioBuffer -> WAV (PCM16) ----------
+// Usado quando a fonte é um vídeo: o áudio é extraído primeiro (decodeAudioData)
+// e materializado como WAV tocável, entrando depois na mesma cadeia do áudio.
+export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
+  const numCh = Math.min(2, buffer.numberOfChannels);
+  const sr = buffer.sampleRate;
+  const len = buffer.length;
+  const blockAlign = numCh * 2;
+  const dataSize = len * blockAlign;
+  const out = new ArrayBuffer(44 + dataSize);
+  const v = new DataView(out);
+  const wstr = (off: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  wstr(0, 'RIFF'); v.setUint32(4, 36 + dataSize, true); wstr(8, 'WAVE'); wstr(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, numCh, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * blockAlign, true);
+  v.setUint16(32, blockAlign, true); v.setUint16(34, 16, true);
+  wstr(36, 'data'); v.setUint32(40, dataSize, true);
+  const chans: Float32Array[] = [];
+  for (let c = 0; c < numCh; c++) chans.push(buffer.getChannelData(c));
+  const samples = new Int16Array(out, 44);
+  let o = 0;
+  for (let i = 0; i < len; i++) {
+    for (let c = 0; c < numCh; c++) {
+      const s = Math.max(-1, Math.min(1, chans[c][i]));
+      samples[o++] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+    }
+  }
+  return new Blob([out], { type: 'audio/wav' });
+}
+
 // ---------- FFT 2048 (Cooley–Tukey iterativo) ----------
 const FFT_N = 2048;
 const fftRe = new Float32Array(FFT_N);

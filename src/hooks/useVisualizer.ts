@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { computeFrameBytes, mulberry32, normalizeVideoChunk, buildAvcC, Mp4Muxer } from '../lib/offlineExport';
+import { audioBufferToWavBlob, computeFrameBytes, mulberry32, normalizeVideoChunk, buildAvcC, Mp4Muxer } from '../lib/offlineExport';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -7,6 +7,12 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 // cada step se fps=60, ou um em cada dois se fps=30 — sequências idênticas ⇒ frames idênticos).
 const SIM_H = 1 / 60;
 type DecodedAudio = { chans: Float32Array[]; sr: number; mono: Float32Array | null };
+const VIDEO_EXTENSIONS = ['.mp4', '.mov', '.webm', '.m4v', '.mkv'];
+const isVideoFile = (file: File): boolean =>
+  file.type.startsWith('video/') || VIDEO_EXTENSIONS.some((ext) => file.name.toLowerCase().endsWith(ext));
+// Acima deste limite não se materializa o WAV extraído (ficheiro enorme): mantém-se a
+// fonte original no elemento de áudio; a cadeia descodificada continua a alimentar tudo.
+const WAV_EXTRACT_MAX_SEC = 1200;
 
 const PALETTES: Record<string, string[]> = {
   neon:   ['#00f5d4', '#00bbf9', '#9b5de5', '#f15bb5'],
@@ -234,6 +240,7 @@ export function useVisualizer(): VisualizerControls {
   const beatCutStartRef = useRef<number>(-9);
   const shineStartRef = useRef<number>(-9);
   const audioUrlRef = useRef<string | null>(null);
+  const wavUrlRef = useRef<string | null>(null);
   const imageUrlRef = useRef<string | null>(null);
   // Cache de gradientes estáticos por tamanho do canvas
   const bgGradRef = useRef<{ key: string, grad: CanvasGradient } | null>(null);
@@ -1614,6 +1621,7 @@ export function useVisualizer(): VisualizerControls {
     // Simulação determinística nova: limpa trackers/partículas e re-semeia o RNG.
     resetSim();
     decodedRef.current = null;
+    if (wavUrlRef.current) { URL.revokeObjectURL(wavUrlRef.current); wavUrlRef.current = null; }
     // Descodifica em background para a prévia usar a MESMA cadeia da exportação (sem depender do AnalyserNode).
     file.arrayBuffer()
       .then((ab) => new OfflineAudioContext(2, 1, 48000).decodeAudioData(ab))
@@ -1626,6 +1634,31 @@ export function useVisualizer(): VisualizerControls {
         decodedRef.current = { chans, sr: buf.sampleRate, mono: null };
         smInitRef.current = false;
         lastMediaTRef.current = 0;
+        // Fonte VÍDEO: o áudio já foi extraído acima (decodeAudioData). Materializa-o como WAV
+        // tocável e troca a fonte do elemento mantendo posição/estado — daqui em diante é áudio.
+        if (isVideoFile(file) && buf.duration <= WAV_EXTRACT_MAX_SEC) {
+          try {
+            const wavUrl = URL.createObjectURL(audioBufferToWavBlob(buf));
+            const el = audioRef.current;
+            if (el && audioFileRef.current === file) {
+              if (wavUrlRef.current) URL.revokeObjectURL(wavUrlRef.current);
+              wavUrlRef.current = wavUrl;
+              const ct = el.currentTime || 0;
+              const wasPlaying = !el.paused && !el.ended;
+              el.src = wavUrl;
+              el.load();
+              const ready = new Promise<void>((resolve) => {
+                const to = window.setTimeout(resolve, 4000);
+                el.addEventListener('loadedmetadata', () => { clearTimeout(to); resolve(); }, { once: true });
+              });
+              void ready.then(() => {
+                if (audioFileRef.current !== file || !audioRef.current) return;
+                try { audioRef.current.currentTime = ct; } catch { /* noop */ }
+                if (wasPlaying) audioRef.current.play().catch(() => {});
+              });
+            }
+          } catch { /* mantém a fonte original */ }
+        }
       })
       .catch(() => {
         if (audioFileRef.current === file) decodedRef.current = null;
@@ -2121,6 +2154,7 @@ export function useVisualizer(): VisualizerControls {
   useEffect(() => {
     return () => {
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      if (wavUrlRef.current) URL.revokeObjectURL(wavUrlRef.current);
       if (imageUrlRef.current) URL.revokeObjectURL(imageUrlRef.current);
       actxRef.current?.close().catch(() => {});
       if (recTimerRef.current) clearInterval(recTimerRef.current);

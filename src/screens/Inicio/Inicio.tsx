@@ -388,7 +388,7 @@ const formatBytes = (bytes: number): string => {
 // Limites generosos: só bloqueia ficheiros realmente excessivos.
 const AUDIO_MAX_BYTES = 200 * 1024 * 1024;
 const IMAGE_MAX_BYTES = 50 * 1024 * 1024;
-const AUDIO_EXTS = [".mp3", ".wav", ".ogg", ".m4a"];
+const AUDIO_EXTS = [".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".mov", ".webm", ".m4v", ".mkv"];
 const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp"];
 
 const DropZone = ({
@@ -660,11 +660,11 @@ export const Inicio = (): JSX.Element => {
 
   const sectionsContent: Record<SectionId, React.ReactNode> = {
     files: (
-      <ControlSection id="files" title="Ficheiros (PNG/MP3)">
+      <ControlSection id="files" title="Ficheiros (MP3 · MP4 · PNG)">
         <GlassPanel className="glass-panel--media media-panel" ariaLabel="Ficheiro de áudio">
           <DropZone
-            accept=".mp3,.wav,.ogg,.m4a"
-            formats="MP3 / WAV / OGG / M4A"
+            accept=".mp3,.wav,.ogg,.m4a,.mp4,.mov,.webm,.m4v,.mkv"
+            formats="Áudio MP3/WAV/OGG/M4A ou Vídeo MP4/MOV/WEBM (áudio extraído automaticamente)"
             maxLabel="200 MB"
             fileName={fileMeta.audio?.name}
             fileMeta={fileMeta.audio ? formatBytes(fileMeta.audio.size) : undefined}
