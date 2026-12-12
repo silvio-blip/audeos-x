@@ -1,5 +1,6 @@
 import { ChangeEvent, Fragment, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { createClient } from "@supabase/supabase-js";
 import { useVisualizer } from "../../hooks/useVisualizer";
 
 const visualSliders = [
@@ -528,6 +529,73 @@ export const Inicio = (): JSX.Element => {
     visualState,
   } = useVisualizer();
 
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+  const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  const tiktokClientKey = import.meta.env.VITE_TIKTOK_CLIENT_KEY;
+  const tiktokCallbackUri = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-callback";
+
+  const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
+  const [user, setUser] = useState<{ id: string; display_name: string; avatar_url: string; provider: string } | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // Trata o callback do TikTok / Supabase: se houver access_token na URL, cria a sessão.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const accessToken = params.get("access_token");
+    const refreshToken = params.get("refresh_token");
+    const provider = params.get("provider");
+    const userId = params.get("user_id");
+    const displayName = params.get("display_name");
+    const avatarUrl = params.get("avatar_url");
+
+    if (accessToken && provider === "tiktok" && userId) {
+      setAuthLoading(true);
+      supabase.auth.setSession(accessToken, refreshToken || "").then(async ({ data, error }) => {
+        if (error) {
+          console.error("[auth] setSession error:", error);
+        } else if (data.session) {
+          setUser({
+            id: userId,
+            display_name: displayName || "Usuário TikTok",
+            avatar_url: avatarUrl || "",
+            provider: "tiktok",
+          });
+        }
+        setAuthLoading(false);
+        // Limpa a URL sem recarregar a página
+        window.history.replaceState({}, document.title, window.location.pathname);
+      });
+    } else {
+      // Verifica se já há sessão ativa
+      supabase.auth.getSession().then(({ data }) => {
+        if (data.session && data.user) {
+          setUser({
+            id: data.user.id,
+            display_name: data.user.user_metadata?.display_name || "Usuário TikTok",
+            avatar_url: data.user.user_metadata?.avatar_url || "",
+            provider: data.user.user_metadata?.provider || "tiktok",
+          });
+        }
+      });
+    }
+  }, []);
+
+  const loginWithTikTok = () => {
+    const state = crypto.randomUUID();
+    sessionStorage.setItem("tiktok_oauth_state", state);
+    const authUrl = `https://www.tiktok.com/v2/auth/authorize/?client_key=${tiktokClientKey}&scope=user.info.basic&response_type=code&redirect_uri=${encodeURIComponent(tiktokCallbackUri)}&state=${state}`;
+    window.location.href = authUrl;
+  };
+
+  const logout = async () => {
+    await supabase.auth.signOut();
+    setUser(null);
+  };
+
   const [selectedShape, setSelectedShape] = useState<"circular" | "triangular" | "vertical">("circular");
   const [files, setFiles] = useState<{ audio?: string; image?: string }>({});
   const [fileMeta, setFileMeta] = useState<{ audio?: { name: string; size: number }; image?: { name: string; size: number } }>({});
@@ -941,6 +1009,29 @@ export const Inicio = (): JSX.Element => {
             </span>
           )}
         </header>
+
+        {!isRail && (
+          <div className="auth-bar" style={{ marginBottom: 20 }}>
+            {user ? (
+              <div className="auth-user" style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "var(--morf-surface)", borderRadius: 12, boxShadow: "var(--morf-shadow-sm), var(--morf-bevel)", border: "none", color: "#22304A" }}>
+                {user.avatar_url ? (
+                  <img src={user.avatar_url} alt={user.display_name} style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover" }} />
+                ) : (
+                  <div style={{ width: 32, height: 32, borderRadius: "50%", background: "#c6c6c633", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 }}>{user.display_name.charAt(0).toUpperCase()}</div>
+                )}
+                <div>
+                  <div style={{ font: "600 12px Karla,sans-serif", color: "#22304A" }}>{user.display_name}</div>
+                  <div style={{ font: "11px Karla,sans-serif", color: "#64748B" }}>{user.provider}</div>
+                </div>
+                <button type="button" onClick={logout} className="btn btn--mini" style={{ marginLeft: 8, padding: "6px 10px" }}>Sair</button>
+              </div>
+            ) : (
+              <button type="button" onClick={loginWithTikTok} disabled={authLoading} className="btn btn--hero" style={{ width: "100%" }}>
+                {authLoading ? "Entrando com TikTok…" : "🎵 Entrar com TikTok"}
+              </button>
+            )}
+          </div>
+        )}
         <nav
           className="sidebar-rail"
           aria-label="Categorias"
