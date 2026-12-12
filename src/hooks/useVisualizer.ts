@@ -1887,6 +1887,12 @@ export function useVisualizer(): VisualizerControls {
     }
     cancelExportRef.current = false;
     discardRef.current = false;
+    // Destrava o áudio JÁ no gesto de tocar em Exportar (prefixo síncrono): nos telemóveis
+    // um AudioContext criado depois dos awaits de descodificação nasce SUSPENSO (sem gesto),
+    // e a faixa gravada pelo fallback em tempo real sairia muda. Criar/resumir aqui garante
+    // contexto a correr para a gravação realtime e para o elemento tocar.
+    ensureGraph();
+    actxRef.current?.resume().catch(() => {});
     const wallStart = performance.now();
     const tick = () => new Promise<void>((r) => setTimeout(r, 0));
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -2169,6 +2175,17 @@ export function useVisualizer(): VisualizerControls {
         throw new Error('WebCodecs nem MediaRecorder disponíveis neste navegador.');
       }
       ensureGraph();
+      const actx = actxRef.current;
+      if (actx && actx.state !== 'running') {
+        try { await actx.resume(); } catch { /* segue com a fonte descodificada abaixo */ }
+      }
+      // Garante a fonte do relógio/timer desenhada antes de gravar (lento nos telemóveis).
+      try {
+        await Promise.race([
+          document.fonts?.load('800 48px Orbitron') ?? Promise.resolve(),
+          sleep(800),
+        ]);
+      } catch { /* noop */ }
       canvas.width = w; canvas.height = h;
       renderBackgroundCanvas();
       smokeCanvasRef.current = null;
@@ -2184,9 +2201,38 @@ export function useVisualizer(): VisualizerControls {
       audio.currentTime = startSec;
       await sleep(80);
 
+      // Frame completo (disco central, barras, partículas, cronômetro) desenhado ANTES de
+      // abrir a gravação: nos telemóveis o captureStream pode apanhar os primeiros frames
+      // antes do loop de prévia desenhar, e o vídeo sairia sem esses elementos.
+      dtRef.current = SIM_H;
+      fillDecoded(decMono(decAudio), sr, startSec, SIM_H);
+      stepReal(SIM_H, startSec, SIM_H);
+      drawFrame(startSec);
+      simStepRef.current = Math.floor(startSec / SIM_H + 1e-4);
+
       const canvasStream = (canvas as any).captureStream(fps);
       const tracks = [...canvasStream.getVideoTracks()];
-      if (streamDestRef.current && audio.src) tracks.push(...streamDestRef.current.stream.getAudioTracks());
+      try { const vt = tracks[0] as any; if (vt) vt.contentHint = 'detail'; } catch { /* noop */ }
+      // Faixa de áudio: preferir a saída do grafo do elemento (sincronia-sample com o relógio
+      // visual); se o contexto não estiver a correr (móvel sem gesto), tocar o buffer
+      // descodificado para uma faixa própria — o áudio entra sempre na gravação.
+      let bufSrc: AudioBufferSourceNode | null = null;
+      const graphRunning = !!actx && actx.state === 'running' && !!streamDestRef.current;
+      if (graphRunning && audio.src) {
+        tracks.push(...streamDestRef.current!.stream.getAudioTracks());
+      } else if (actx) {
+        try {
+          const buf = actx.createBuffer(chCount, srcLen, sr);
+          for (let c = 0; c < chCount; c++) buf.copyToChannel(decAudio.chans[c], c);
+          const dest = actx.createMediaStreamDestination();
+          bufSrc = actx.createBufferSource();
+          bufSrc.buffer = buf;
+          bufSrc.connect(dest);
+          tracks.push(...dest.stream.getAudioTracks());
+        } catch (e) {
+          console.warn('[export] faixa de áudio descodificada falhou:', e);
+        }
+      }
       const stream = new MediaStream(tracks);
       const mime = pickMime();
       let rec: MediaRecorder;
@@ -2206,11 +2252,24 @@ export function useVisualizer(): VisualizerControls {
       setProgress('A gravar em tempo real…', 0.02);
       rec.start(250);
       try {
+        // Dois frames de rAF com a gravação aberta: o captureStream apanha o quadro
+        // completo (não o canvas em branco/residuo) mesmo com o loop atrasado no telemóvel.
+        await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+        if (bufSrc && actx) {
+          try { bufSrc.start(actx.currentTime + 0.05, startSec, Math.max(0.1, endSec - startSec) + 0.1); } catch { /* noop */ }
+        }
         await audio.play();
+        await sleep(180);
+        if (audio.paused && !audio.ended) await audio.play().catch(() => {});
+        if (audio.paused && !audio.ended && !cancelExportRef.current) {
+          throw new Error('Não foi possível tocar o áudio para gravar — toca em Exportar outra vez.');
+        }
         const span = Math.max(0.1, endSec - startSec);
         await new Promise<void>((resolve) => {
           const iv = setInterval(() => {
             const ct = audio.currentTime;
+            // Telemóveis podem pausar o elemento a meio: retoma para a gravação não congelar.
+            if (audio.paused && !audio.ended && !cancelExportRef.current) audio.play().catch(() => {});
             setProgress('A gravar em tempo real…', 0.03 + 0.93 * clamp((ct - startSec) / span, 0, 1));
             if (cancelExportRef.current || audio.ended || ct >= endSec - 0.04) {
               clearInterval(iv);
@@ -2219,6 +2278,7 @@ export function useVisualizer(): VisualizerControls {
           }, 120);
         });
       } finally {
+        try { bufSrc?.stop(); } catch { /* noop */ }
         try { audio.pause(); } catch { /* noop */ }
         audio.loop = prevLoop;
         if (rec.state !== 'inactive') { try { rec.stop(); } catch { /* noop */ } }
