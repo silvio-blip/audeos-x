@@ -1,0 +1,449 @@
+// Utilitários de exportação offline: FFT por frame, RNG determinístico,
+// conversão Annex-B -> AVCC e muxer MP4 mínimo (H.264 + AAC).
+
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+
+// ---------- RNG determinístico (para renderização reproduzível) ----------
+export function mulberry32(seed: number): () => number {
+  let s = seed | 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---------- FFT 2048 (Cooley–Tukey iterativo) ----------
+const FFT_N = 2048;
+const fftRe = new Float32Array(FFT_N);
+const fftIm = new Float32Array(FFT_N);
+// Janela Blackman-Harris (a mesma do AnalyserNode) + normalização pela soma/2.
+const fftWin = new Float32Array(FFT_N);
+const fftWinNorm = (() => {
+  let sum = 0;
+  for (let i = 0; i < FFT_N; i++) {
+    const w = 0.35875
+      - 0.48829 * Math.cos((2 * Math.PI * i) / (FFT_N - 1))
+      + 0.14128 * Math.cos((4 * Math.PI * i) / (FFT_N - 1))
+      - 0.01168 * Math.cos((6 * Math.PI * i) / (FFT_N - 1));
+    fftWin[i] = w;
+    sum += w;
+  }
+  return sum / 2;
+})();
+
+// Escreve em `out` (1024 bytes) as magnitudes equivalentes a getByteFrequencyData
+// para a janela de 2048 amostras centrada em `centerSample`.
+export function computeFrameBytes(samples: Float32Array, centerSample: number, out: Uint8Array): void {
+  const N = FFT_N, H = N / 2;
+  for (let i = 0; i < N; i++) {
+    const idx = centerSample - H + i;
+    const s = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    fftRe[i] = s * fftWin[i];
+    fftIm[i] = 0;
+  }
+  // Bit reversal
+  for (let i = 1, j = 0; i < N; i++) {
+    let bit = N >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let tmp = fftRe[i]; fftRe[i] = fftRe[j]; fftRe[j] = tmp;
+      tmp = fftIm[i]; fftIm[i] = fftIm[j]; fftIm[j] = tmp;
+    }
+  }
+  // Butterflies
+  for (let len = 2; len <= N; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < N; i += len) {
+      let cwr = 1, cwi = 0;
+      const half = len >> 1;
+      for (let j = 0; j < half; j++) {
+        const ur = fftRe[i + j], ui = fftIm[i + j];
+        const vr = fftRe[i + j + half] * cwr - fftIm[i + j + half] * cwi;
+        const vi = fftRe[i + j + half] * cwi + fftIm[i + j + half] * cwr;
+        fftRe[i + j] = ur + vr; fftIm[i + j] = ui + vi;
+        fftRe[i + j + half] = ur - vr; fftIm[i + j + half] = ui - vi;
+        const nwr = cwr * wr - cwi * wi;
+        cwi = cwr * wi + cwi * wr;
+        cwr = nwr;
+      }
+    }
+  }
+  // Mapeamento dB -> byte igual ao AnalyserNode (min -100, max -30), sem reforço extra.
+  for (let k = 0; k < H; k++) {
+    const mag = Math.hypot(fftRe[k], fftIm[k]) / fftWinNorm;
+    const db = 20 * Math.log10(mag + 1e-7);
+    out[k] = clamp(((db + 100) / 70) * 255, 0, 255);
+  }
+}
+
+// Energia de graves (sub + low) a partir de bytes de frequência — mesma fórmula do hook.
+export function peakEnergyFromBytes(bytes: Uint8Array, sampleRate: number): number {
+  const binHz = sampleRate / FFT_N;
+  const peak = (fMin: number, fMax: number) => {
+    const a = clamp(Math.round(fMin / binHz), 1, bytes.length - 1);
+    const b = Math.max(a + 1, clamp(Math.round(fMax / binHz), 1, bytes.length - 1));
+    let m = 0;
+    for (let i = a; i < b; i++) if (bytes[i] > m) m = bytes[i];
+    return m / 255;
+  };
+  return clamp(
+    Math.pow(peak(20, 90), 1.15) * 1.55 * 0.72 +
+    Math.pow(peak(60, 170), 1.15) * 1.3 * 0.38, 0, 1);
+}
+
+// ---------- Annex-B -> AVCC ----------
+export interface AvccResult {
+  data: Uint8Array;
+  sync: boolean;
+  sps?: Uint8Array;
+  pps?: Uint8Array;
+}
+
+export function annexBToAvcc(data: Uint8Array): AvccResult {
+  const nals: Uint8Array[] = [];
+  let sps: Uint8Array | undefined;
+  let pps: Uint8Array | undefined;
+  let sync = false;
+  let start = -1;
+  let startLen = 0;
+  const flush = (end: number) => {
+    if (start < 0) return;
+    const nal = data.subarray(start, end);
+    if (nal.length === 0) return;
+    const type = nal[0] & 0x1f;
+    if (type === 7) sps = nal;
+    else if (type === 8) pps = nal;
+    else if (type === 5) { sync = true; nals.push(nal); }
+    else if (type !== 9) nals.push(nal); // salta AUD (9), guarda resto (slice/SEI…)
+  };
+  for (let i = 0; i + 2 < data.length; i++) {
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
+      flush(i);
+      start = i + 3; startLen = 3;
+      i += 2;
+    } else if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && i + 3 < data.length && data[i + 3] === 1) {
+      flush(i);
+      start = i + 4; startLen = 4;
+      i += 3;
+    }
+  }
+  void startLen;
+  flush(data.length);
+  const total = nals.reduce((acc, n) => acc + 4 + n.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const n of nals) {
+    new DataView(out.buffer).setUint32(off, n.length);
+    out.set(n, off + 4);
+    off += 4 + n.length;
+  }
+  return { data: out, sync, sps, pps };
+}
+
+// O VideoEncoder do Chrome entrega AVCC (length-prefixed); outros motores podem
+// entregar Annex-B (start codes). Valida AVCC primeiro; se a travessia não fechar
+// exatamente no fim, converte Annex-B. Devolve também sync (NAL tipo 5 presente).
+export function normalizeVideoChunk(data: Uint8Array): { data: Uint8Array; sync: boolean; sps?: Uint8Array; pps?: Uint8Array } {
+  let off = 0;
+  let sync = false;
+  let valid = data.length >= 5;
+  while (valid && off + 4 <= data.length) {
+    const len = (data[off] << 24) | (data[off + 1] << 16) | (data[off + 2] << 8) | data[off + 3];
+    if (len <= 0 || off + 4 + len > data.length) { valid = false; break; }
+    const nal = data[off + 4];
+    if (nal & 0x80) { valid = false; break; }
+    const type = nal & 0x1f;
+    if (type === 0 || type > 23) { valid = false; break; }
+    if (type === 5) sync = true;
+    off += 4 + len;
+  }
+  if (valid && off === data.length) return { data, sync };
+  return annexBToAvcc(data);
+}
+
+export function buildAvcC(sps: Uint8Array, pps: Uint8Array): Uint8Array {
+  const out = new Uint8Array(7 + sps.length + 3 + pps.length);
+  out[0] = 1;
+  out[1] = sps[1]; out[2] = sps[2]; out[3] = sps[3];
+  out[4] = 0xff;
+  out[5] = 0xe1;
+  out[6] = (sps.length >> 8) & 0xff;
+  out[7] = sps.length & 0xff;
+  out.set(sps, 8);
+  const p = 8 + sps.length;
+  out[p] = 1;
+  out[p + 1] = (pps.length >> 8) & 0xff;
+  out[p + 2] = pps.length & 0xff;
+  out.set(pps, p + 3);
+  return out;
+}
+
+// ---------- Muxer MP4 mínimo ----------
+interface MuxSample { data: Uint8Array; dts: number; dur: number; sync: boolean; offset: number; pts: number; ctts: number; }
+
+function u32be(n: number): Uint8Array {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n >>> 0);
+  return b;
+}
+function u64be(n: number): Uint8Array {
+  const b = new Uint8Array(8);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, Math.floor(n / 4294967296));
+  dv.setUint32(4, n >>> 0);
+  return b;
+}
+function u16be(n: number): Uint8Array {
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setUint16(0, n & 0xffff);
+  return b;
+}
+function concat(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+function box(type: string, ...parts: Uint8Array[]): Uint8Array {
+  const size = 8 + parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(size);
+  new DataView(out.buffer).setUint32(0, size);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  let off = 8;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+function fullBox(type: string, version: number, flags: number, ...parts: Uint8Array[]): Uint8Array {
+  return box(type, new Uint8Array([version, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255]), ...parts);
+}
+function runLength<T extends { dur: number }>(samples: T[]): Array<[number, number]> {
+  const runs: Array<[number, number]> = [];
+  for (const s of samples) {
+    const last = runs[runs.length - 1];
+    if (last && last[1] === s.dur) last[0]++;
+    else runs.push([1, s.dur]);
+  }
+  return runs;
+}
+
+const SR_INDEX: Record<number, number> = {
+  96000: 6, 88200: 7, 64000: 8, 48000: 3, 44100: 4, 32000: 5,
+  24000: 9, 22050: 10, 16000: 11, 12000: 12, 11025: 13, 8000: 14, 7350: 15,
+};
+
+export class Mp4Muxer {
+  private video: MuxSample[] = [];
+  private audio: MuxSample[] = [];
+  private vDesc: Uint8Array | null = null;
+  private vW = 0;
+  private vH = 0;
+  private aSampleRate = 44100;
+  private aChannels = 2;
+  private aBitrate = 256000;
+  private aPcm = false;
+
+  setVideoConfig(w: number, h: number, avcC: Uint8Array) {
+    this.vW = w; this.vH = h; this.vDesc = avcC;
+  }
+  setAudioConfig(sampleRate: number, channels: number, bitrate: number) {
+    this.aSampleRate = sampleRate; this.aChannels = channels; this.aBitrate = bitrate;
+  }
+  setAudioConfigPcm(sampleRate: number, channels: number) {
+    this.aSampleRate = sampleRate; this.aChannels = channels; this.aBitrate = 0; this.aPcm = true;
+  }
+  addVideoSample(data: Uint8Array, timestampUs: number, durationUs: number, sync: boolean) {
+    this.video.push({
+      data,
+      dts: 0,
+      pts: Math.round((timestampUs * 90000) / 1e6),
+      ctts: 0,
+      dur: Math.max(1, Math.round((durationUs * 90000) / 1e6)),
+      sync,
+      offset: 0,
+    });
+  }
+  addAudioSample(data: Uint8Array, timestampUs: number, frames = 1024) {
+    this.audio.push({
+      data,
+      dts: Math.round((timestampUs * this.aSampleRate) / 1e6),
+      dur: frames,
+      sync: true,
+      offset: 0,
+      pts: 0,
+      ctts: 0,
+    });
+  }
+
+  finish(): Blob {
+    const ftyp = box(
+      'ftyp',
+      new Uint8Array([0x69, 0x73, 0x6f, 0x6d]), // isom
+      u32be(512),
+      new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32, 0x61, 0x76, 0x63, 0x31, 0x6d, 0x70, 0x34, 0x31])
+    );
+
+    const hasAudio = this.audio.length > 0;
+    // DTS por ordem de emissão (decode order); PTS à frente (B-frames) vira offset ctts.
+    let vacc = 0;
+    for (const s of this.video) {
+      s.dts = vacc;
+      vacc += s.dur;
+      s.ctts = Math.max(0, s.pts - s.dts);
+    }
+    const all: Array<{ track: 0 | 1; sample: MuxSample; sec: number }> = [];
+    this.video.forEach((s) => all.push({ track: 0, sample: s, sec: s.dts / 90000 }));
+    if (hasAudio) this.audio.forEach((s) => all.push({ track: 1, sample: s, sec: s.dts / this.aSampleRate }));
+    all.sort((x, y) => x.sec - y.sec);
+
+    let pos = ftyp.length + 8;
+    for (const a of all) {
+      a.sample.offset = pos;
+      pos += a.sample.data.length;
+    }
+    const mdatHeader = new Uint8Array(8);
+    new DataView(mdatHeader.buffer).setUint32(0, pos - ftyp.length);
+    for (let i = 0; i < 4; i++) mdatHeader[4 + i] = 'mdat'.charCodeAt(i);
+
+    const videoDurSec = this.video.length ? (this.video[this.video.length - 1].dts + this.video[this.video.length - 1].dur) / 90000 : 0;
+    const audioDurSec = hasAudio ? (this.audio[this.audio.length - 1].dts + this.audio[this.audio.length - 1].dur) / this.aSampleRate : 0;
+    const movieDur = Math.round(Math.max(videoDurSec, audioDurSec) * 1000);
+
+    const mvhd = fullBox('mvhd', 0, 0,
+      u32be(0), u32be(0), u32be(1000), u32be(movieDur),
+      u32be(0x00010000), u16be(0x0100), u16be(0),
+      u32be(0), u32be(0),
+      u32be(0x00010000), u32be(0), u32be(0),
+      u32be(0), u32be(0x00010000), u32be(0),
+      u32be(0), u32be(0), u32be(0x40000000),
+      u32be(0), u32be(0), u32be(0), u32be(0), u32be(0), u32be(0),
+      u32be(hasAudio ? 3 : 2));
+
+    const traks: Uint8Array[] = [];
+    traks.push(this.buildTrack(1, this.video, 90000, true, movieDur));
+    if (hasAudio) traks.push(this.buildTrack(2, this.audio, this.aSampleRate, false, movieDur));
+
+    const moov = box('moov', mvhd, ...traks);
+    return new Blob([ftyp, mdatHeader, ...all.map((a) => a.sample.data), moov], { type: 'video/mp4' });
+  }
+
+  private buildTrack(trackId: number, samples: MuxSample[], timescale: number, isVideo: boolean, movieDur: number): Uint8Array {
+    const trackDurUnits = samples.reduce((a, s) => a + s.dur, 0);
+    const tkhd = fullBox('tkhd', 0, 0x000007,
+      u32be(0), u32be(0), u32be(trackId), u32be(0), u32be(movieDur),
+      u32be(0), u32be(0),
+      u16be(0), u16be(0), u16be(isVideo ? 0 : 0x0100), u16be(0),
+      u32be(0x00010000), u32be(0), u32be(0),
+      u32be(0), u32be(0x00010000), u32be(0),
+      u32be(0), u32be(0), u32be(0x40000000),
+      u32be(isVideo ? this.vW * 65536 : 0), u32be(isVideo ? this.vH * 65536 : 0));
+
+    const mdhd = fullBox('mdhd', 0, 0,
+      u32be(0), u32be(0), u32be(timescale), u32be(trackDurUnits),
+      u16be(0x15c7), u16be(0));
+
+    const handler = isVideo ? 'vide' : 'soun';
+    const name = new TextEncoder().encode((isVideo ? 'VideoHandler' : 'AudioHandler') + '\0');
+    const hdlr = fullBox('hdlr', 0, 0,
+      u32be(0),
+      new Uint8Array([...handler].map((c) => c.charCodeAt(0))),
+      u32be(0), u32be(0), u32be(0),
+      name);
+
+    const dinf = box('dinf', fullBox('dref', 0, 0, u32be(1), fullBox('url ', 0, 1)));
+
+    // stsd
+    let stsdEntry: Uint8Array;
+    if (isVideo) {
+      const avcC = this.vDesc ? box('avcC', this.vDesc) : box('avcC', new Uint8Array([1, 66, 0, 20, 0xff, 0xe0, 0, 0, 1, 0, 0]));
+      const compressor = new Uint8Array(32);
+      stsdEntry = box('avc1',
+        new Uint8Array(6), u16be(1),
+        u16be(0), u16be(0), u32be(0),
+        u32be(0), u32be(0),
+        u16be(this.vW), u16be(this.vH),
+        u32be(0x00480000), u32be(0x00480000),
+        u32be(0), u16be(1),
+        compressor,
+        u16be(0x0018), u16be(0xffff),
+        avcC);
+    } else if (this.aPcm) {
+      stsdEntry = box('sowt',
+        new Uint8Array(6), u16be(1),
+        u16be(0), u16be(0), u32be(0),
+        u16be(this.aChannels), u16be(16),
+        u16be(0), u16be(0),
+        u32be(this.aSampleRate * 65536));
+    } else {
+      const srIdx = SR_INDEX[this.aSampleRate] ?? 4;
+      const spec = (2 << 11) | (srIdx << 7) | (this.aChannels << 3);
+      const decSpecific = new Uint8Array([0x05, 0x02, (spec >> 8) & 255, spec & 255]);
+      const decConfContent = concat([
+        new Uint8Array([0x40, 0x15, 0, 0, 0]),
+        u32be(this.aBitrate), u32be(this.aBitrate),
+        decSpecific,
+      ]);
+      const decConf = concat([new Uint8Array([0x04, decConfContent.length]), decConfContent]);
+      const slConf = new Uint8Array([0x06, 0x01, 0x02]);
+      const esContent = concat([new Uint8Array([0, 0, 0]), decConf, slConf]);
+      const esDesc = concat([new Uint8Array([0x03, esContent.length]), esContent]);
+      const esds = fullBox('esds', 0, 0, esDesc);
+      stsdEntry = box('mp4a',
+        new Uint8Array(6), u16be(1),
+        u32be(0),
+        u16be(this.aChannels), u16be(16),
+        u16be(0), u16be(0),
+        u32be(this.aSampleRate * 65536),
+        esds);
+    }
+    const stsd = fullBox('stsd', 0, 0, u32be(1), stsdEntry);
+
+    const sttsRuns = runLength(samples);
+    const stts = fullBox('stts', 0, 0,
+      u32be(sttsRuns.length),
+      ...sttsRuns.flatMap(([count, delta]) => [u32be(count), u32be(delta)]));
+
+    const syncIdx = samples.map((s, i) => (s.sync ? i + 1 : 0)).filter((n) => n > 0);
+    const parts: Uint8Array[] = [stsd, stts];
+    if (isVideo && samples.some((s) => s.ctts > 0)) {
+      const cttsRuns: Array<[number, number]> = [];
+      for (const s of samples) {
+        const last = cttsRuns[cttsRuns.length - 1];
+        if (last && last[1] === s.ctts) last[0]++;
+        else cttsRuns.push([1, s.ctts]);
+      }
+      parts.push(fullBox('ctts', 0, 0, u32be(cttsRuns.length), ...cttsRuns.flatMap(([c, o]) => [u32be(c), u32be(o)])));
+    }
+    if (isVideo && syncIdx.length) {
+      parts.push(fullBox('stss', 0, 0, u32be(syncIdx.length), ...syncIdx.map(u32be)));
+    }
+    parts.push(fullBox('stsz', 0, 0, u32be(0), u32be(samples.length), ...samples.map((s) => u32be(s.data.length))));
+    parts.push(fullBox('stsc', 0, 0, u32be(1), u32be(1), u32be(1), u32be(1)));
+    const needs64 = samples.some((s) => s.offset > 0xffffffff);
+    if (needs64) {
+      parts.push(fullBox('co64', 0, 0, u32be(samples.length), ...samples.map((s) => u64be(s.offset))));
+    } else {
+      parts.push(fullBox('stco', 0, 0, u32be(samples.length), ...samples.map((s) => u32be(s.offset))));
+    }
+
+    const stbl = box('stbl', ...parts);
+
+    const mediaInfo = isVideo
+      ? fullBox('vmhd', 0, 1, u16be(0), u16be(0), u16be(0), u16be(0))
+      : fullBox('smhd', 0, 0, u16be(0), u16be(0));
+    const minf = box('minf', mediaInfo, dinf, stbl);
+    const mdia = box('mdia', mdhd, hdlr, minf);
+    // AAC: salta os 1024 samples de priming do encoder (edit list) para áudio/vídeo ficarem amostra-exatos.
+    const edts = (!isVideo && !this.aPcm)
+      ? box('edts', fullBox('elst', 0, 0,
+          u32be(1),
+          u32be(Math.max(0, Math.round((trackDurUnits / timescale) * 1000) - Math.round((1024 / timescale) * 1000))),
+          u32be(1024), u16be(1), u16be(0)))
+      : null;
+    return box('trak', tkhd, ...(edts ? [edts] : []), mdia);
+  }
+}
