@@ -2127,6 +2127,7 @@ export function useVisualizer(): VisualizerControls {
       const stepsPerOut = Math.max(1, Math.round(60 / fps));
       const totalSteps = Math.max(1, Math.ceil((endSec - startSec) * 60));
       let outIdx = 0;
+      let lastYieldAt = performance.now();
       for (let k = 0; k < totalSteps; k++) {
         if (cancelExportRef.current) throw new Error('cancelled');
         if (vEnc.encodeQueueSize > 5) await waitForQueue(vEnc, 3);
@@ -2144,8 +2145,12 @@ export function useVisualizer(): VisualizerControls {
           vf.close();
           outIdx++;
         }
-        // Cede controle ao navegador a CADA passo: evita travamento total
-        await tick();
+        // Cede controle ao navegador apenas a cada 100ms para não saturar a UI
+        const nowMs = performance.now();
+        if (nowMs - lastYieldAt > 100) {
+          lastYieldAt = nowMs;
+          await tick();
+        }
       }
       setProgress('A finalizar…', 0.96);
       if (encError) throw new Error('codificador de vídeo falhou');
