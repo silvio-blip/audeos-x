@@ -608,16 +608,37 @@ export const Inicio = (): JSX.Element => {
   // Trata o callback do fluxo TikTok via Edge Function (sem provedor nativo do Supabase)
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
-    const accessToken = params.get("access_token") ?? hashParams.get("access_token");
-    const refreshToken = params.get("refresh_token") ?? hashParams.get("refresh_token");
+    const accessToken = params.get("access_token");
+    const refreshToken = params.get("refresh_token");
+    const error = params.get("error");
+
+    if (error) {
+      console.error("[auth] callback error:", error);
+      setAuthLoading(false);
+      return;
+    }
 
     if (accessToken) {
       setAuthLoading(true);
-      supabase.auth.setSession(accessToken, refreshToken || "").then(async ({ data, error }) => {
-        if (error) {
-          console.error("[auth] setSession error:", error);
-        } else if (data?.session?.user) {
+      supabase.auth.setSession(accessToken, refreshToken || "").then(async ({ data, error: sessionError }) => {
+        if (sessionError) {
+          console.error("[auth] setSession error:", sessionError);
+          // Tenta recuperar a sessão existente como fallback
+          supabase.auth.getSession().then(({ data: sessionData }) => {
+            if (sessionData?.session?.user) {
+              const u = sessionData.session.user;
+              setUser({
+                id: u.id,
+                display_name: u.user_metadata?.display_name || "Usuário TikTok",
+                avatar_url: u.user_metadata?.avatar_url || "",
+                provider: u.user_metadata?.provider || "tiktok",
+              });
+            }
+            setAuthLoading(false);
+          });
+          return;
+        }
+        if (data?.session?.user) {
           const u = data.session.user;
           setUser({
             id: u.id,
@@ -628,7 +649,7 @@ export const Inicio = (): JSX.Element => {
         }
         setAuthLoading(false);
         // Limpa a URL sem recarregar a página
-        window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+        window.history.replaceState({}, document.title, window.location.pathname);
       });
     } else {
       // Verifica se já há sessão ativa

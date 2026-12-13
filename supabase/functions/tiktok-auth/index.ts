@@ -1,7 +1,6 @@
 // Edge Function: tiktok-auth
-// Fluxo OAuth v2 do TikTok usando client_key (não client_id, não OIDC)
-// Redirect URI sem query parameters (requerimento do TikTok)
-// Detecta automaticamente: se tem 'code' na query = callback, senão = login
+// Fluxo OAuth v2 do TikTok usando client_key
+// Detecta automaticamente login vs callback pela presença de 'code'
 
 import { serve } from "https://deno.land/std@0.176.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -18,7 +17,7 @@ const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 
 const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
 
-// Redirect URI SEM query parameters (requerimento do TikTok Developer Portal)
+// Redirect URI sem query parameters (requerimento do TikTok Developer Portal)
 const TIKTOK_CALLBACK_URI = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth";
 
 function getFrontendUrl(req: Request): string {
@@ -33,6 +32,11 @@ function generateState(): string {
   const array = new Uint8Array(16);
   crypto.getRandomValues(array);
   return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function redirectToFrontend(frontendUrl: string, params: Record<string, string>): Response {
+  const qs = new URLSearchParams(params).toString();
+  return Response.redirect(`${frontendUrl}/auth/callback?${qs}`, 302);
 }
 
 serve(async (req) => {
@@ -56,17 +60,17 @@ serve(async (req) => {
     });
 
     // =====================================================================
-    // AÇÃO: callback — o TikTok redireciona para cá com o 'code'
+    // CALLBACK — TikTok redireciona para cá com o 'code'
     // =====================================================================
     if (code) {
       if (error) {
-        return Response.redirect(
-          `${frontendUrl}/auth/callback?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorDescription || "")}`,
-          302
-        );
+        return redirectToFrontend(frontendUrl, {
+          error,
+          error_description: errorDescription || "",
+        });
       }
 
-      // 1. Troca o código por access_token
+      // 1. Troca o código por access_token do TikTok
       const tokenRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -84,7 +88,12 @@ serve(async (req) => {
         throw new Error(`Falha na troca de código do TikTok: ${JSON.stringify(tokenData)}`);
       }
 
-      const { access_token: tiktokAccessToken, refresh_token: tiktokRefreshToken, expires_in: tiktokExpiresIn, open_id: tiktokOpenId } = tokenData;
+      const {
+        access_token: tiktokAccessToken,
+        refresh_token: tiktokRefreshToken,
+        expires_in: tiktokExpiresIn,
+        open_id: tiktokOpenId,
+      } = tokenData;
 
       // 2. Busca dados do usuário no TikTok
       const userInfoRes = await fetch("https://open.tiktokapis.com/v2/user/info/", {
@@ -107,9 +116,9 @@ serve(async (req) => {
       // 3. Cria ou atualiza usuário no Supabase Auth
       const email = `tiktok_${tiktokId}@audeo-x.local`;
 
-      let user = null;
+      let user: any = null;
       const { data: users } = await supabaseAdmin.auth.admin.listUsers();
-      user = users?.users?.find((u) => u.user_metadata?.tiktok_id === tiktokId);
+      user = users?.users?.find((u: any) => u.user_metadata?.tiktok_id === tiktokId);
 
       if (!user) {
         const { data: newUser, error: createErr } = await supabaseAdmin.auth.admin.createUser({
@@ -136,7 +145,9 @@ serve(async (req) => {
       }
 
       // 4. Salva tokens do TikTok na tabela tiktok_tokens
-      const expiresAt = tiktokExpiresIn ? Math.floor(Date.now() / 1000 + tiktokExpiresIn) : null;
+      const expiresAt = tiktokExpiresIn
+        ? Math.floor(Date.now() / 1000 + tiktokExpiresIn)
+        : null;
 
       await supabaseAdmin.from("tiktok_tokens").upsert({
         user_id: user.id,
@@ -147,7 +158,7 @@ serve(async (req) => {
         updated_at: new Date().toISOString(),
       }, { onConflict: "user_id" });
 
-      // 5. Gera link mágico de sessão do Supabase para o frontend
+      // 5. Gera link mágico de sessão do Supabase
       const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
         type: "magiclink",
         email: user.email,
@@ -169,20 +180,18 @@ serve(async (req) => {
       }
 
       // 6. Redireciona de volta ao frontend com os tokens de sessão
-      const params = new URLSearchParams({
+      return redirectToFrontend(frontendUrl, {
         access_token: sessionAccessToken,
         provider: "tiktok",
         user_id: user.id,
         display_name: displayName,
         avatar_url: avatarUrl,
+        ...(sessionRefreshToken ? { refresh_token: sessionRefreshToken } : {}),
       });
-      if (sessionRefreshToken) params.set("refresh_token", sessionRefreshToken);
-
-      return Response.redirect(`${frontendUrl}/auth/callback?${params.toString()}`, 302);
     }
 
     // =====================================================================
-    // AÇÃO: login — redireciona para autorização do TikTok
+    // LOGIN — redireciona para autorização do TikTok
     // =====================================================================
     const state = generateState();
 
@@ -197,9 +206,6 @@ serve(async (req) => {
     return Response.redirect(authUrl, 302);
   } catch (err) {
     const frontendUrl = getFrontendUrl(req);
-    return Response.redirect(
-      `${frontendUrl}/auth/callback?error=${encodeURIComponent(err.message)}`,
-      302
-    );
+    return redirectToFrontend(frontendUrl, { error: err.message });
   }
 });
