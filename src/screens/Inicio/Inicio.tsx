@@ -611,6 +611,13 @@ export const Inicio = (): JSX.Element => {
     const accessToken = params.get("access_token");
     const refreshToken = params.get("refresh_token");
     const error = params.get("error");
+    const userId = params.get("user_id");
+    const displayName = params.get("display_name");
+    const avatarUrl = params.get("avatar_url");
+    const provider = params.get("provider");
+
+    console.log("[auth] === Callback recebido ===");
+    console.log("[auth] Params:", { accessToken: accessToken ? "PRESENT" : "ABSENT", refreshToken: refreshToken ? "PRESENT" : "ABSENT", error, userId, displayName, avatarUrl, provider });
 
     if (error) {
       console.error("[auth] callback error:", error);
@@ -619,6 +626,7 @@ export const Inicio = (): JSX.Element => {
     }
 
     if (accessToken) {
+      console.log("[auth] === ETAPA: setSession com access_token do callback ===");
       setAuthLoading(true);
       supabase.auth.setSession(accessToken, refreshToken || "").then(async ({ data, error: sessionError }) => {
         if (sessionError) {
@@ -627,6 +635,7 @@ export const Inicio = (): JSX.Element => {
           supabase.auth.getSession().then(({ data: sessionData }) => {
             if (sessionData?.session?.user) {
               const u = sessionData.session.user;
+              console.log("[auth] Sessão recuperada via fallback:", u.id, u.user_metadata?.display_name);
               setUser({
                 id: u.id,
                 display_name: u.user_metadata?.display_name || "Usuário TikTok",
@@ -640,6 +649,7 @@ export const Inicio = (): JSX.Element => {
         }
         if (data?.session?.user) {
           const u = data.session.user;
+          console.log("[auth] Sessão criada com sucesso:", u.id, u.user_metadata?.display_name);
           setUser({
             id: u.id,
             display_name: u.user_metadata?.display_name || "Usuário TikTok",
@@ -653,23 +663,30 @@ export const Inicio = (): JSX.Element => {
       });
     } else {
       // Verifica se já há sessão ativa
+      console.log("[auth] Verificando sessão existente...");
       supabase.auth.getSession().then(({ data }) => {
         if (data?.session?.user) {
           const u = data.session.user;
+          console.log("[auth] Sessão ativa encontrada:", u.id, u.user_metadata?.display_name);
           setUser({
             id: u.id,
             display_name: u.user_metadata?.display_name || "Usuário TikTok",
             avatar_url: u.user_metadata?.avatar_url || "",
             provider: u.user_metadata?.provider || "tiktok",
           });
+        } else {
+          console.log("[auth] Nenhuma sessão ativa");
         }
       });
     }
   }, []);
 
   const loginWithTikTok = async () => {
+    console.log("[auth] Iniciando login com TikTok...");
     const frontendUrl = window.location.origin;
+    console.log("[auth] Frontend URL:", frontendUrl);
     const authUrl = `https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth?frontend_url=${encodeURIComponent(frontendUrl)}`;
+    console.log("[auth] Redirect para Edge Function:", authUrl);
     window.location.href = authUrl;
   };
 

@@ -36,6 +36,7 @@ function generateState(): string {
 
 function redirectToFrontend(frontendUrl: string, params: Record<string, string>): Response {
   const qs = new URLSearchParams(params).toString();
+  console.log(`[tiktok-auth] Redirecting to frontend: ${frontendUrl}/auth/callback?${qs}`);
   return Response.redirect(`${frontendUrl}/auth/callback?${qs}`, 302);
 }
 
@@ -50,11 +51,19 @@ serve(async (req) => {
     const error = url.searchParams.get("error");
     const errorDescription = url.searchParams.get("error_description");
 
+    console.log(`[tiktok-auth] Request received: ${req.method} ${url.pathname}`);
+    console.log(`[tiktok-auth] Query params: code=${code ? "PRESENT" : "ABSENT"}, error=${error || "none"}`);
+
     if (!TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !SUPABASE_URL || !SVR_ROLE_KEY) {
+      console.error("[tiktok-auth] ERROR: Credenciais do TikTok não configuradas nas Edge Functions");
       throw new Error("Credenciais do TikTok não configuradas nas Edge Functions");
     }
 
+    console.log("[tiktok-auth] Credenciais OK");
+
     const frontendUrl = getFrontendUrl(req);
+    console.log(`[tiktok-auth] Frontend URL: ${frontendUrl}`);
+
     const supabaseAdmin = createClient(SUPABASE_URL, SVR_ROLE_KEY, {
       auth: { persistSession: false },
     });
@@ -64,11 +73,14 @@ serve(async (req) => {
     // =====================================================================
     if (code) {
       if (error) {
+        console.error(`[tiktok-auth] TikTok returned error: ${error} - ${errorDescription || ""}`);
         return redirectToFrontend(frontendUrl, {
           error,
           error_description: errorDescription || "",
         });
       }
+
+      console.log("[tiktok-auth] === ETAPA 1: Troca de código por access_token ===");
 
       // 1. Troca o código por access_token do TikTok
       const tokenRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
@@ -83,9 +95,15 @@ serve(async (req) => {
         }),
       });
 
+      console.log(`[tiktok-auth] Token response status: ${tokenRes.status}`);
+
       const tokenData = await tokenRes.json();
+      console.log(`[tiktok-auth] Token response:`, tokenData);
+
       if (!tokenData.access_token) {
-        throw new Error(`Falha na troca de código do TikTok: ${JSON.stringify(tokenData)}`);
+        const errMsg = `Falha na troca de código do TikTok: ${JSON.stringify(tokenData)}`;
+        console.error("[tiktok-auth] ERROR:", errMsg);
+        throw new Error(errMsg);
       }
 
       const {
@@ -95,7 +113,11 @@ serve(async (req) => {
         open_id: tiktokOpenId,
       } = tokenData;
 
+      console.log(`[tiktok-auth] Access token obtido. Open ID: ${tiktokOpenId}`);
+
       // 2. Busca dados do usuário no TikTok
+      console.log("[tiktok-auth] === ETAPA 2: Busca de dados do usuário no TikTok ===");
+
       const userInfoRes = await fetch("https://open.tiktokapis.com/v2/user/info/", {
         method: "POST",
         headers: {
@@ -107,13 +129,21 @@ serve(async (req) => {
         }),
       });
 
+      console.log(`[tiktok-auth] User info response status: ${userInfoRes.status}`);
+
       const userInfoData = await userInfoRes.json();
+      console.log(`[tiktok-auth] User info response:`, userInfoData);
+
       const userInfo = userInfoData.data?.user || {};
       const tiktokId = userInfo.open_id || tiktokOpenId;
       const displayName = userInfo.display_name || "Usuário TikTok";
       const avatarUrl = userInfo.avatar_url || "";
 
+      console.log(`[tiktok-auth] Usuário TikTok: ID=${tiktokId}, Nome=${displayName}, Avatar=${avatarUrl}`);
+
       // 3. Cria ou atualiza usuário no Supabase Auth
+      console.log("[tiktok-auth] === ETAPA 3: Cria/atualiza usuário no Supabase Auth ===");
+
       const email = `tiktok_${tiktokId}@audeo-x.local`;
 
       let user: any = null;
@@ -121,6 +151,7 @@ serve(async (req) => {
       user = users?.users?.find((u: any) => u.user_metadata?.tiktok_id === tiktokId);
 
       if (!user) {
+        console.log("[tiktok-auth] Usuário não encontrado. Criando novo usuário...");
         const { data: newUser, error: createErr } = await supabaseAdmin.auth.admin.createUser({
           email,
           user_metadata: {
@@ -131,9 +162,14 @@ serve(async (req) => {
           },
           email_confirm: true,
         });
-        if (createErr) throw createErr;
+        if (createErr) {
+          console.error("[tiktok-auth] ERROR ao criar usuário:", createErr);
+          throw createErr;
+        }
         user = newUser.user;
+        console.log(`[tiktok-auth] Usuário criado: ${user.id}`);
       } else {
+        console.log(`[tiktok-auth] Usuário existente encontrado: ${user.id}. Atualizando metadados...`);
         await supabaseAdmin.auth.admin.updateUserById(user.id, {
           user_metadata: {
             tiktok_id: tiktokId,
@@ -145,6 +181,8 @@ serve(async (req) => {
       }
 
       // 4. Salva tokens do TikTok na tabela tiktok_tokens
+      console.log("[tiktok-auth] === ETAPA 4: Salva tokens do TikTok ===");
+
       const expiresAt = tiktokExpiresIn
         ? Math.floor(Date.now() / 1000 + tiktokExpiresIn)
         : null;
@@ -158,28 +196,43 @@ serve(async (req) => {
         updated_at: new Date().toISOString(),
       }, { onConflict: "user_id" });
 
+      console.log(`[tiktok-auth] Tokens salvos para user_id=${user.id}`);
+
       // 5. Gera link mágico de sessão do Supabase
+      console.log("[tiktok-auth] === ETAPA 5: Gera link mágico de sessão ===");
+
       const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
         type: "magiclink",
         email: user.email,
       });
 
-      if (linkError) throw linkError;
+      if (linkError) {
+        console.error("[tiktok-auth] ERROR ao gerar link de sessão:", linkError);
+        throw linkError;
+      }
 
       const actionLink = linkData?.properties?.action_link;
       if (!actionLink) {
-        throw new Error("Não foi possível gerar link de sessão do Supabase");
+        const errMsg = "Não foi possível gerar link de sessão do Supabase";
+        console.error("[tiktok-auth] ERROR:", errMsg);
+        throw new Error(errMsg);
       }
+
+      console.log("[tiktok-auth] Link mágico gerado com sucesso");
 
       const linkUrl = new URL(actionLink);
       const sessionAccessToken = linkUrl.searchParams.get("access_token");
       const sessionRefreshToken = linkUrl.searchParams.get("refresh_token");
 
       if (!sessionAccessToken) {
-        throw new Error("Sem access token no link de sessão do Supabase");
+        const errMsg = "Sem access token no link de sessão do Supabase";
+        console.error("[tiktok-auth] ERROR:", errMsg);
+        throw new Error(errMsg);
       }
 
       // 6. Redireciona de volta ao frontend com os tokens de sessão
+      console.log("[tiktok-auth] === ETAPA 6: Redireciona para frontend ===");
+
       return redirectToFrontend(frontendUrl, {
         access_token: sessionAccessToken,
         provider: "tiktok",
@@ -193,6 +246,8 @@ serve(async (req) => {
     // =====================================================================
     // LOGIN — redireciona para autorização do TikTok
     // =====================================================================
+    console.log("[tiktok-auth] === ETAPA: Login - redireciona para TikTok ===");
+
     const state = generateState();
 
     const authUrl =
@@ -203,8 +258,12 @@ serve(async (req) => {
       `&redirect_uri=${encodeURIComponent(TIKTOK_CALLBACK_URI)}` +
       `&state=${encodeURIComponent(state)}`;
 
+    console.log(`[tiktok-auth] Redirecting to TikTok authorization URL`);
+
     return Response.redirect(authUrl, 302);
   } catch (err) {
+    console.error(`[tiktok-auth] ERROR: ${err.message}`);
+    console.error(err);
     const frontendUrl = getFrontendUrl(req);
     return redirectToFrontend(frontendUrl, { error: err.message });
   }
