@@ -13,8 +13,7 @@ const corsHeaders = {
 const TIKTOK_CLIENT_KEY = Deno.env.get("TIKTOK_CLIENT_KEY");
 const TIKTOK_CLIENT_SECRET = Deno.env.get("TIKTOK_CLIENT_SECRET");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
-const SUPABASE_ANON_KEY = Deno.env.get("ANON_KEY");
-const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
+const ANON_KEY = Deno.env.get("ANON_KEY");
 const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 
 const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
@@ -140,6 +139,8 @@ serve(async (req) => {
       console.log(`[tiktok-auth] User info response status: ${userInfoRes.status}`);
 
       const userInfoText = await userInfoRes.text();
+      console.log(`[tiktok-auth] User info raw body:`, userInfoText.substring(0, 500));
+
       let userInfoData: any = null;
       try {
         userInfoData = JSON.parse(userInfoText);
@@ -149,8 +150,6 @@ serve(async (req) => {
         throw new Error(`TikTok user info endpoint returned non-JSON (status ${userInfoRes.status}): ${userInfoText.substring(0, 200)}`);
       }
 
-      const userInfo = userInfoData.data?.user || {};
-
       // Validação oficial da API v2: response.error.code deve ser "ok"
       if (userInfoData.error?.code !== "ok") {
         const errMsg = `TikTok user info API error: ${JSON.stringify(userInfoData.error)}`;
@@ -158,16 +157,27 @@ serve(async (req) => {
         throw new Error(errMsg);
       }
 
+      const userInfo = userInfoData.data?.user || {};
       const tiktokId = userInfo.open_id || tiktokOpenId;
       const displayName = userInfo.display_name || "Usuário TikTok";
       const avatarUrl = userInfo.avatar_url || "";
 
-      console.log(`[tiktok-auth] Usuário TikTok: ID=${tiktokId}, Nome=${displayName}, Avatar=${avatarUrl}`);
+      // Verifica se o TikTok retornou email (raro em user.info.basic, mas checamos)
+      const tiktokEmail = userInfo.email || null;
+      if (tiktokEmail) {
+        console.log(`[tiktok-auth] Email real retornado pelo TikTok: ${tiktokEmail}`);
+      } else {
+        console.log("[tiktok-auth] Nenhum email retornado pelo TikTok (user.info.basic não inclui email). Usando fallback sintético.");
+      }
+
+      console.log(`[tiktok-auth] Usuário TikTok: ID=${tiktokId}, Nome=${displayName}, Avatar=${avatarUrl}, Email=${tiktokEmail || "(sem email)"}`);
 
       // 3. Cria ou atualiza usuário no Supabase Auth
       console.log("[tiktok-auth] === ETAPA 3: Cria/atualiza usuário no Supabase Auth ===");
 
-      const email = `tiktok_${tiktokId}@audeo-x.local`;
+      // Usa email real se disponível, senão fallback sintético
+      const email = tiktokEmail || `tiktok_${tiktokId}@audeo-x.local`;
+      const isSyntheticEmail = !tiktokEmail;
 
       let user: any = null;
       const { data: users } = await supabaseAdmin.auth.admin.listUsers();
@@ -182,6 +192,7 @@ serve(async (req) => {
             display_name: displayName,
             avatar_url: avatarUrl,
             provider: "tiktok",
+            email_is_synthetic: isSyntheticEmail,
           },
           email_confirm: true,
         });
@@ -199,6 +210,7 @@ serve(async (req) => {
             display_name: displayName,
             avatar_url: avatarUrl,
             provider: "tiktok",
+            email_is_synthetic: isSyntheticEmail,
           },
         });
       }
@@ -246,7 +258,7 @@ serve(async (req) => {
       // 5b. Verifica o token_hash para obter a sessão real (access_token + refresh_token)
       console.log("[tiktok-auth] === ETAPA 5b: Verifica hashed_token via verifyOtp ===");
 
-      const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      const supabaseClient = createClient(SUPABASE_URL, ANON_KEY, {
         auth: { persistSession: false },
       });
 
@@ -281,6 +293,7 @@ serve(async (req) => {
         user_id: user.id,
         display_name: displayName,
         avatar_url: avatarUrl,
+        email_is_synthetic: String(isSyntheticEmail),
       });
     }
 

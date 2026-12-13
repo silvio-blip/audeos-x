@@ -541,7 +541,7 @@ export const Inicio = (): JSX.Element => {
 
   const { profile, loading: profileLoading, savePreferences } = useProfiles();
 
-  const [user, setUser] = useState<{ id: string; display_name: string; avatar_url: string; provider: string } | null>(null);
+  const [user, setUser] = useState<{ id: string; display_name: string; avatar_url: string; provider: string; email_is_synthetic: boolean } | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [tiktokPublishState, setTiktokPublishState] = useState<{ active: boolean; phase: string; progress: number; publishId?: string; error: string | null }>({
     active: false, phase: "", progress: 0, publishId: undefined, error: null,
@@ -617,8 +617,10 @@ export const Inicio = (): JSX.Element => {
     const avatarUrl = searchParams.get("avatar_url") ?? hashParams.get("avatar_url");
     const provider = searchParams.get("provider") ?? hashParams.get("provider");
 
+    const email_is_synthetic = searchParams.get("email_is_synthetic") === "true" || hashParams.get("email_is_synthetic") === "true";
+
     console.log("[auth] === Callback recebido ===");
-    console.log("[auth] Params:", { accessToken: accessToken ? "PRESENT" : "ABSENT", refreshToken: refreshToken ? "PRESENT" : "ABSENT", error, userId, displayName, avatarUrl, provider });
+    console.log("[auth] Params:", { accessToken: accessToken ? "PRESENT" : "ABSENT", refreshToken: refreshToken ? "PRESENT" : "ABSENT", error, userId, displayName, avatarUrl, provider, email_is_synthetic });
 
     if (error) {
       console.error("[auth] callback error:", error);
@@ -642,6 +644,7 @@ export const Inicio = (): JSX.Element => {
                 display_name: u.user_metadata?.display_name || "Usuário TikTok",
                 avatar_url: u.user_metadata?.avatar_url || "",
                 provider: u.user_metadata?.provider || "tiktok",
+                email_is_synthetic: u.user_metadata?.email_is_synthetic === true,
               });
             }
             setAuthLoading(false);
@@ -656,6 +659,7 @@ export const Inicio = (): JSX.Element => {
             display_name: u.user_metadata?.display_name || "Usuário TikTok",
             avatar_url: u.user_metadata?.avatar_url || "",
             provider: u.user_metadata?.provider || "tiktok",
+            email_is_synthetic: u.user_metadata?.email_is_synthetic === true,
           });
         }
         setAuthLoading(false);
@@ -674,6 +678,7 @@ export const Inicio = (): JSX.Element => {
             display_name: u.user_metadata?.display_name || "Usuário TikTok",
             avatar_url: u.user_metadata?.avatar_url || "",
             provider: u.user_metadata?.provider || "tiktok",
+            email_is_synthetic: u.user_metadata?.email_is_synthetic === true,
           });
         } else {
           console.log("[auth] Nenhuma sessão ativa");
@@ -1229,7 +1234,7 @@ export const Inicio = (): JSX.Element => {
                 )}
                 <div>
                   <div style={{ font: "600 12px Karla,sans-serif", color: "#22304A" }}>{user.display_name}</div>
-                  <div style={{ font: "11px Karla,sans-serif", color: "#64748B" }}>{user.provider}</div>
+                  <div style={{ font: "11px Karla,sans-serif", color: "#64748B" }}>{user.email_is_synthetic ? "Conta TikTok" : user.provider}</div>
                 </div>
                 <button type="button" onClick={logout} className="btn btn--mini" style={{ marginLeft: 8, padding: "6px 10px" }}>Sair</button>
               </div>
