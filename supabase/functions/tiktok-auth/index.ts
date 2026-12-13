@@ -13,6 +13,8 @@ const corsHeaders = {
 const TIKTOK_CLIENT_KEY = Deno.env.get("TIKTOK_CLIENT_KEY");
 const TIKTOK_CLIENT_SECRET = Deno.env.get("TIKTOK_CLIENT_SECRET");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
+const SUPABASE_ANON_KEY = Deno.env.get("ANON_KEY");
+const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 
 const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
@@ -219,7 +221,7 @@ serve(async (req) => {
 
       console.log(`[tiktok-auth] Tokens salvos para user_id=${user.id}`);
 
-      // 5. Gera link mágico de sessão do Supabase
+      // 5. Gera link mágico de sessão do Supabase (obtém hashed_token)
       console.log("[tiktok-auth] === ETAPA 5: Gera link mágico de sessão ===");
 
       const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
@@ -232,35 +234,53 @@ serve(async (req) => {
         throw linkError;
       }
 
-      const actionLink = linkData?.properties?.action_link;
-      if (!actionLink) {
-        const errMsg = "Não foi possível gerar link de sessão do Supabase";
+      const hashedToken = linkData?.properties?.hashed_token;
+      if (!hashedToken) {
+        const errMsg = "Não foi possível obter hashed_token do link de sessão do Supabase";
         console.error("[tiktok-auth] ERROR:", errMsg);
         throw new Error(errMsg);
       }
 
-      console.log("[tiktok-auth] Link mágico gerado com sucesso");
+      console.log("[tiktok-auth] hashed_token obtido com sucesso");
 
-      const linkUrl = new URL(actionLink);
-      const sessionAccessToken = linkUrl.searchParams.get("access_token");
-      const sessionRefreshToken = linkUrl.searchParams.get("refresh_token");
+      // 5b. Verifica o token_hash para obter a sessão real (access_token + refresh_token)
+      console.log("[tiktok-auth] === ETAPA 5b: Verifica hashed_token via verifyOtp ===");
+
+      const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false },
+      });
+
+      const { data: otpData, error: otpError } = await supabaseClient.auth.verifyOtp({
+        token_hash: hashedToken,
+        type: "magiclink",
+      });
+
+      if (otpError) {
+        console.error("[tiktok-auth] ERROR ao verificar OTP:", otpError);
+        throw otpError;
+      }
+
+      const sessionAccessToken = otpData.session?.access_token;
+      const sessionRefreshToken = otpData.session?.refresh_token;
 
       if (!sessionAccessToken) {
-        const errMsg = "Sem access token no link de sessão do Supabase";
+        const errMsg = "Sem access token na sessão após verifyOtp";
         console.error("[tiktok-auth] ERROR:", errMsg);
         throw new Error(errMsg);
       }
+
+      console.log("[tiktok-auth] Sessão verificada com sucesso via verifyOtp");
 
       // 6. Redireciona de volta ao frontend com os tokens de sessão
       console.log("[tiktok-auth] === ETAPA 6: Redireciona para frontend ===");
 
       return redirectToFrontend(frontendUrl, {
         access_token: sessionAccessToken,
+        refresh_token: sessionRefreshToken || "",
         provider: "tiktok",
         user_id: user.id,
         display_name: displayName,
         avatar_url: avatarUrl,
-        ...(sessionRefreshToken ? { refresh_token: sessionRefreshToken } : {}),
       });
     }
 

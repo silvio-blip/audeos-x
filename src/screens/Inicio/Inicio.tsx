@@ -1,8 +1,8 @@
 import { ChangeEvent, Fragment, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { createClient } from "@supabase/supabase-js";
 import { useVisualizer } from "../../hooks/useVisualizer";
 import { useProfiles } from "../../hooks/useProfiles";
+import { supabase, getSupabase } from "../../lib/supabase";
 
 const visualSliders = [
   { label: "Sensibilidade do áudio", key: "sensitivity", min: 0.2, max: 3, step: 0.05, format: (v: number) => v.toFixed(2) + "×" },
@@ -537,7 +537,7 @@ export const Inicio = (): JSX.Element => {
   const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
   const tiktokCallbackUri = "https://audeos-x.vercel.app/auth/callback";
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey);
+  const clientSupabase = getSupabase();
 
   const { profile, loading: profileLoading, savePreferences } = useProfiles();
 
@@ -607,14 +607,15 @@ export const Inicio = (): JSX.Element => {
 
   // Trata o callback do fluxo TikTok via Edge Function (sem provedor nativo do Supabase)
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const accessToken = params.get("access_token");
-    const refreshToken = params.get("refresh_token");
-    const error = params.get("error");
-    const userId = params.get("user_id");
-    const displayName = params.get("display_name");
-    const avatarUrl = params.get("avatar_url");
-    const provider = params.get("provider");
+    const searchParams = new URLSearchParams(location.search);
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const accessToken = searchParams.get("access_token") ?? hashParams.get("access_token");
+    const refreshToken = searchParams.get("refresh_token") ?? hashParams.get("refresh_token");
+    const error = searchParams.get("error") ?? hashParams.get("error");
+    const userId = searchParams.get("user_id") ?? hashParams.get("user_id");
+    const displayName = searchParams.get("display_name") ?? hashParams.get("display_name");
+    const avatarUrl = searchParams.get("avatar_url") ?? hashParams.get("avatar_url");
+    const provider = searchParams.get("provider") ?? hashParams.get("provider");
 
     console.log("[auth] === Callback recebido ===");
     console.log("[auth] Params:", { accessToken: accessToken ? "PRESENT" : "ABSENT", refreshToken: refreshToken ? "PRESENT" : "ABSENT", error, userId, displayName, avatarUrl, provider });
@@ -628,11 +629,11 @@ export const Inicio = (): JSX.Element => {
     if (accessToken) {
       console.log("[auth] === ETAPA: setSession com access_token do callback ===");
       setAuthLoading(true);
-      supabase.auth.setSession(accessToken, refreshToken || "").then(async ({ data, error: sessionError }) => {
+      clientSupabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken || "" }).then(({ data, error: sessionError }) => {
         if (sessionError) {
           console.error("[auth] setSession error:", sessionError);
           // Tenta recuperar a sessão existente como fallback
-          supabase.auth.getSession().then(({ data: sessionData }) => {
+          clientSupabase.auth.getSession().then(({ data: sessionData }) => {
             if (sessionData?.session?.user) {
               const u = sessionData.session.user;
               console.log("[auth] Sessão recuperada via fallback:", u.id, u.user_metadata?.display_name);
@@ -664,7 +665,7 @@ export const Inicio = (): JSX.Element => {
     } else {
       // Verifica se já há sessão ativa
       console.log("[auth] Verificando sessão existente...");
-      supabase.auth.getSession().then(({ data }) => {
+      clientSupabase.auth.getSession().then(({ data }) => {
         if (data?.session?.user) {
           const u = data.session.user;
           console.log("[auth] Sessão ativa encontrada:", u.id, u.user_metadata?.display_name);
@@ -691,7 +692,7 @@ export const Inicio = (): JSX.Element => {
   };
 
   const logout = async () => {
-    await supabase.auth.signOut();
+    await clientSupabase.auth.signOut();
     setUser(null);
   };
 
@@ -820,7 +821,7 @@ export const Inicio = (): JSX.Element => {
       setTiktokPublishState({ active: false, phase: "", progress: 0, publishId: undefined, error: "Faça login com TikTok primeiro." });
       return;
     }
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session } } = await clientSupabase.auth.getSession();
     if (!session?.access_token) {
       setTiktokPublishState({ active: false, phase: "", progress: 0, publishId: undefined, error: "Sessão expirada. Faça login novamente." });
       return;
