@@ -1,4 +1,4 @@
-import { ChangeEvent, Fragment, Suspense, useEffect, useRef, useState } from "react";
+import React, { ChangeEvent, Fragment, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useVisualizer } from "../../hooks/useVisualizer";
 import { useProfiles } from "../../hooks/useProfiles";
