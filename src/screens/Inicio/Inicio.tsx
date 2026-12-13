@@ -605,7 +605,7 @@ export const Inicio = (): JSX.Element => {
     void savePreferences(prefs);
   }, [user, visualState, savePreferences]);
 
-  // Trata o callback nativo do Supabase OAuth (tiktok, google, etc.)
+  // Trata o callback do fluxo TikTok via Edge Function (sem provedor nativo do Supabase)
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));

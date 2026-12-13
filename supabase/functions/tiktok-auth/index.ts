@@ -18,16 +18,15 @@ const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 
 const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
 
+// URL da Edge Function callback (onde o TikTok redireciona após autorização)
+const TIKTOK_CALLBACK_URI = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth?action=callback";
+
 function getFrontendUrl(req: Request): string {
   const origin = req.headers.get("origin") || "";
   if (origin) return origin;
   const envUrl = Deno.env.get("FRONTEND_URL");
   if (envUrl) return envUrl;
   return "http://localhost:5173";
-}
-
-function buildRedirectUri(frontendUrl: string): string {
-  return `${frontendUrl}/auth/callback`;
 }
 
 function generateState(): string {
@@ -50,7 +49,6 @@ serve(async (req) => {
     }
 
     const frontendUrl = getFrontendUrl(req);
-    const redirectUri = buildRedirectUri(frontendUrl);
 
     const supabaseAdmin = createClient(SUPABASE_URL, SVR_ROLE_KEY, {
       auth: { persistSession: false },
@@ -67,7 +65,7 @@ serve(async (req) => {
         `?client_key=${encodeURIComponent(TIKTOK_CLIENT_KEY)}` +
         `&scope=${encodeURIComponent(TIKTOK_SCOPES)}` +
         `&response_type=code` +
-        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+        `&redirect_uri=${encodeURIComponent(TIKTOK_CALLBACK_URI)}` +
         `&state=${encodeURIComponent(state)}`;
 
       return Response.redirect(authUrl, 302);
@@ -101,7 +99,7 @@ serve(async (req) => {
           client_secret: TIKTOK_CLIENT_SECRET,
           code,
           grant_type: "authorization_code",
-          redirect_uri: redirectUri,
+          redirect_uri: TIKTOK_CALLBACK_URI,
         }),
       });
 
