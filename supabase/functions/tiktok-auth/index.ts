@@ -97,8 +97,15 @@ serve(async (req) => {
 
       console.log(`[tiktok-auth] Token response status: ${tokenRes.status}`);
 
-      const tokenData = await tokenRes.json();
-      console.log(`[tiktok-auth] Token response:`, tokenData);
+      let tokenData: any = null;
+      try {
+        tokenData = await tokenRes.json();
+        console.log(`[tiktok-auth] Token response:`, tokenData);
+      } catch (jsonErr) {
+        const tokenText = await tokenRes.text();
+        console.error("[tiktok-auth] Token response is not valid JSON:", tokenText);
+        throw new Error(`TikTok token endpoint returned non-JSON (status ${tokenRes.status}): ${tokenText.substring(0, 200)}`);
+      }
 
       if (!tokenData.access_token) {
         const errMsg = `Falha na troca de código do TikTok: ${JSON.stringify(tokenData)}`;
@@ -131,8 +138,15 @@ serve(async (req) => {
 
       console.log(`[tiktok-auth] User info response status: ${userInfoRes.status}`);
 
-      const userInfoData = await userInfoRes.json();
-      console.log(`[tiktok-auth] User info response:`, userInfoData);
+      let userInfoData: any = null;
+      try {
+        userInfoData = await userInfoRes.json();
+        console.log(`[tiktok-auth] User info response:`, userInfoData);
+      } catch (jsonErr) {
+        const userInfoText = await userInfoRes.text();
+        console.error("[tiktok-auth] User info response is not valid JSON:", userInfoText);
+        throw new Error(`TikTok user info endpoint returned non-JSON (status ${userInfoRes.status}): ${userInfoText.substring(0, 200)}`);
+      }
 
       const userInfo = userInfoData.data?.user || {};
       const tiktokId = userInfo.open_id || tiktokOpenId;
