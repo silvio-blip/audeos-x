@@ -2127,6 +2127,7 @@ export function useVisualizer(): VisualizerControls {
       const totalSteps = Math.max(1, Math.ceil((endSec - startSec) * 60));
       let outIdx = 0;
       let sliceAt = performance.now();
+      let lastProgK = 0;
       for (let k = 0; k < totalSteps; k++) {
         if (cancelExportRef.current) throw new Error('cancelled');
         if (vEnc.encodeQueueSize > 5) await waitForQueue(vEnc, 3);
@@ -2144,11 +2145,16 @@ export function useVisualizer(): VisualizerControls {
           vf.close();
           outIdx++;
         }
-        const nowMs = performance.now();
-        if (nowMs - sliceAt > 14) {
-          sliceAt = nowMs;
-          setProgress('A renderizar e codificar…', 0.05 + 0.9 * (k / totalSteps));
+        // Cede controle ao navegador a cada 10 passos para evitar travamento (60fps ≈ 166ms de respiro)
+        if (k % 10 === 0) {
           await tick();
+        }
+        const nowMs = performance.now();
+        // Atualiza o progresso no máximo a cada 100ms (não a cada frame) para não saturar o React
+        if (nowMs - sliceAt > 100 && k - lastProgK >= stepsPerOut) {
+          sliceAt = nowMs;
+          lastProgK = k;
+          setProgress('A renderizar e codificar…', 0.05 + 0.9 * (k / totalSteps));
         }
       }
       setProgress('A finalizar…', 0.96);

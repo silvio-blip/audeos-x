@@ -3,6 +3,25 @@
 import { useState, useCallback } from "react";
 import { supabase } from "../lib/supabase";
 
+const TikTokIcon = ({ className }: { className?: string }) => (
+  <svg
+    className={className}
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    style={{ color: "#fe2c55" }}
+  >
+    <path d="M8.29 20.25c7.77 0 12.52-7.04 12.52-14.5 0-4.95-1.92-10.08-7.61-13.75C14.98 1.48 11.3 2 6 2c-6.93 0-10.44 7.87-10.44 14.25 0 7.46 6.05 14.5 12.73 14.5" />
+    <path d="M10.53 13c0-1.13.91-2.05 2.04-2.05s2.04.92 2.04 2.05-.91 2.05-2.04 2.05-2.04-.91-2.04-2.05Z" />
+    <path d="M12.58 14.99c-1.75-.01-3.17-1.58-3.17-3.52 0-1.97 1.45-3.55 3.21-3.55s3.16 1.58 3.16 3.52c0 1.97-1.43 3.55-3.2 3.55Z" />
+  </svg>
+);
+
 interface TikTokExportProps {
   user: { id: string; display_name: string; avatar_url: string; provider: string; email_is_synthetic: boolean } | null;
   loginWithTikTok: () => void;
@@ -109,7 +128,8 @@ export const TikTokExport: React.FC<TikTokExportProps> = ({
               className="btn morf-button btn--block"
               style={{ background: "#F2F5FA", color: "#22304A" }}
             >
-              {tiktokPublishState.active ? "Enviando…" : "📥 Enviar como Rascunho (Inbox)"}
+              <TikTokIcon className="mr-2" />
+              {tiktokPublishState.active ? "Enviando…" : "Enviar como Rascunho (Inbox)"}
             </button>
             <button
               type="button"
@@ -117,7 +137,8 @@ export const TikTokExport: React.FC<TikTokExportProps> = ({
               onClick={() => void handleTikTokPublish("direct")}
               className="btn morf-button btn--block btn--hero"
             >
-              {tiktokPublishState.active ? "Publicando…" : "🚀 Publicar Diretamente"}
+              <TikTokIcon className="mr-2" />
+              {tiktokPublishState.active ? "Publicando…" : "Publicar Diretamente"}
             </button>
           </div>
           {tiktokPublishState.active && (
@@ -133,6 +154,7 @@ export const TikTokExport: React.FC<TikTokExportProps> = ({
           )}
           {tiktokPublishState.publishId && (
             <p style={{ color: "#12805c", font: "600 12px Karla,sans-serif", marginTop: 10 }}>
+              <TikTokIcon className="mr-1" />
               Publicado no TikTok! ID: {tiktokPublishState.publishId}
             </p>
           )}
@@ -146,7 +168,8 @@ export const TikTokExport: React.FC<TikTokExportProps> = ({
           onClick={loginWithTikTok}
           className="btn morf-button btn--block btn--hero"
         >
-          🎵 Entrar com TikTok para publicar
+          <TikTokIcon className="mr-2" />
+          Entrar com TikTok para publicar
         </button>
       )}
     </div>
