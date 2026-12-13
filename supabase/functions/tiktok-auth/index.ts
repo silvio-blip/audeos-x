@@ -1,7 +1,7 @@
 // Edge Function: tiktok-auth
 // Fluxo OAuth v2 do TikTok usando client_key (não client_id, não OIDC)
-// Rotas: ?action=login  |  ?action=callback
-// Público: não exige header de autorização
+// Redirect URI sem query parameters (requerimento do TikTok)
+// Detecta automaticamente: se tem 'code' na query = callback, senão = login
 
 import { serve } from "https://deno.land/std@0.176.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -18,8 +18,8 @@ const SVR_ROLE_KEY = Deno.env.get("SVR_ROLE_KEY");
 
 const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
 
-// URL da Edge Function callback (onde o TikTok redireciona após autorização)
-const TIKTOK_CALLBACK_URI = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth?action=callback";
+// Redirect URI SEM query parameters (requerimento do TikTok Developer Portal)
+const TIKTOK_CALLBACK_URI = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth";
 
 function getFrontendUrl(req: Request): string {
   const origin = req.headers.get("origin") || "";
@@ -42,52 +42,28 @@ serve(async (req) => {
 
   try {
     const url = new URL(req.url);
-    const action = url.searchParams.get("action") || "login";
+    const code = url.searchParams.get("code");
+    const error = url.searchParams.get("error");
+    const errorDescription = url.searchParams.get("error_description");
 
     if (!TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !SUPABASE_URL || !SVR_ROLE_KEY) {
       throw new Error("Credenciais do TikTok não configuradas nas Edge Functions");
     }
 
     const frontendUrl = getFrontendUrl(req);
-
     const supabaseAdmin = createClient(SUPABASE_URL, SVR_ROLE_KEY, {
       auth: { persistSession: false },
     });
 
     // =====================================================================
-    // AÇÃO: login — redireciona para autorização do TikTok
+    // AÇÃO: callback — o TikTok redireciona para cá com o 'code'
     // =====================================================================
-    if (action === "login") {
-      const state = generateState();
-
-      const authUrl =
-        `https://www.tiktok.com/v2/auth/authorize/` +
-        `?client_key=${encodeURIComponent(TIKTOK_CLIENT_KEY)}` +
-        `&scope=${encodeURIComponent(TIKTOK_SCOPES)}` +
-        `&response_type=code` +
-        `&redirect_uri=${encodeURIComponent(TIKTOK_CALLBACK_URI)}` +
-        `&state=${encodeURIComponent(state)}`;
-
-      return Response.redirect(authUrl, 302);
-    }
-
-    // =====================================================================
-    // AÇÃO: callback — troca código por token e sincroniza usuário
-    // =====================================================================
-    if (action === "callback") {
-      const code = url.searchParams.get("code");
-      const error = url.searchParams.get("error");
-      const errorDescription = url.searchParams.get("error_description");
-
+    if (code) {
       if (error) {
         return Response.redirect(
           `${frontendUrl}/auth/callback?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorDescription || "")}`,
           302
         );
-      }
-
-      if (!code) {
-        throw new Error("Código de autorização não recebido do TikTok");
       }
 
       // 1. Troca o código por access_token
@@ -205,10 +181,20 @@ serve(async (req) => {
       return Response.redirect(`${frontendUrl}/auth/callback?${params.toString()}`, 302);
     }
 
-    return new Response(JSON.stringify({ error: "Ação não reconhecida" }), {
-      status: 400,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    // =====================================================================
+    // AÇÃO: login — redireciona para autorização do TikTok
+    // =====================================================================
+    const state = generateState();
+
+    const authUrl =
+      `https://www.tiktok.com/v2/auth/authorize/` +
+      `?client_key=${encodeURIComponent(TIKTOK_CLIENT_KEY)}` +
+      `&scope=${encodeURIComponent(TIKTOK_SCOPES)}` +
+      `&response_type=code` +
+      `&redirect_uri=${encodeURIComponent(TIKTOK_CALLBACK_URI)}` +
+      `&state=${encodeURIComponent(state)}`;
+
+    return Response.redirect(authUrl, 302);
   } catch (err) {
     const frontendUrl = getFrontendUrl(req);
     return Response.redirect(

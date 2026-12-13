@@ -648,7 +648,7 @@ export const Inicio = (): JSX.Element => {
 
   const loginWithTikTok = async () => {
     const frontendUrl = window.location.origin;
-    const authUrl = `https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth?action=login&frontend_url=${encodeURIComponent(frontendUrl)}`;
+    const authUrl = `https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth?frontend_url=${encodeURIComponent(frontendUrl)}`;
     window.location.href = authUrl;
   };
 
