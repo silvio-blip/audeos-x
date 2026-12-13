@@ -123,17 +123,16 @@ serve(async (req) => {
       console.log(`[tiktok-auth] Access token obtido. Open ID: ${tiktokOpenId}`);
 
       // 2. Busca dados do usuário no TikTok
+      // Documentação oficial: GET https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name
       console.log("[tiktok-auth] === ETAPA 2: Busca de dados do usuário no TikTok ===");
 
-      const userInfoRes = await fetch("https://open.tiktokapis.com/v2/user/info/", {
-        method: "POST",
+      const userInfoUrl = `https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name`;
+
+      const userInfoRes = await fetch(userInfoUrl, {
+        method: "GET",
         headers: {
           Authorization: `Bearer ${tiktokAccessToken}`,
-          "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          fields: ["open_id", "union_id", "avatar_url", "display_name"],
-        }),
       });
 
       console.log(`[tiktok-auth] User info response status: ${userInfoRes.status}`);
@@ -149,6 +148,14 @@ serve(async (req) => {
       }
 
       const userInfo = userInfoData.data?.user || {};
+
+      // Validação oficial da API v2: response.error.code deve ser "ok"
+      if (userInfoData.error?.code !== "ok") {
+        const errMsg = `TikTok user info API error: ${JSON.stringify(userInfoData.error)}`;
+        console.error("[tiktok-auth] ERROR:", errMsg);
+        throw new Error(errMsg);
+      }
+
       const tiktokId = userInfo.open_id || tiktokOpenId;
       const displayName = userInfo.display_name || "Usuário TikTok";
       const avatarUrl = userInfo.avatar_url || "";
