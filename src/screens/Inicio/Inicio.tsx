@@ -1,8 +1,10 @@
-import { ChangeEvent, Fragment, useEffect, useRef, useState } from "react";
+import { ChangeEvent, Fragment, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useVisualizer } from "../../hooks/useVisualizer";
 import { useProfiles } from "../../hooks/useProfiles";
 import { supabase, getSupabase } from "../../lib/supabase";
+
+const TikTokExportLazy = React.lazy(() => import("../../components/TikTokExport").then((mod) => ({ default: mod.TikTokExport })));
 
 const visualSliders = [
   { label: "Sensibilidade do áudio", key: "sensitivity", min: 0.2, max: 3, step: 0.05, format: (v: number) => v.toFixed(2) + "×" },
@@ -543,9 +545,6 @@ export const Inicio = (): JSX.Element => {
 
   const [user, setUser] = useState<{ id: string; display_name: string; avatar_url: string; provider: string; email_is_synthetic: boolean } | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
-  const [tiktokPublishState, setTiktokPublishState] = useState<{ active: boolean; phase: string; progress: number; publishId?: string; error: string | null }>({
-    active: false, phase: "", progress: 0, publishId: undefined, error: null,
-  });
 
   // Aplica preferências salvas do perfil ao carregar o usuário
   useEffect(() => {
@@ -821,56 +820,6 @@ export const Inicio = (): JSX.Element => {
     void startExport(resolution, fps, 0, 0);
   };
 
-  const handleTikTokPublish = async (publishMode: "draft" | "direct") => {
-    if (!user) {
-      setTiktokPublishState({ active: false, phase: "", progress: 0, publishId: undefined, error: "Faça login com TikTok primeiro." });
-      return;
-    }
-    const { data: { session } } = await clientSupabase.auth.getSession();
-    if (!session?.access_token) {
-      setTiktokPublishState({ active: false, phase: "", progress: 0, publishId: undefined, error: "Sessão expirada. Faça login novamente." });
-      return;
-    }
-
-    setTiktokPublishState({ active: true, phase: "Iniciando publicação…", progress: 10, publishId: undefined, error: null });
-
-    try {
-      // Obter a URL do vídeo exportado (do último export). Como o export baixa o arquivo,
-      // usamos o canvas capturado ou o último blob. Aqui enviamos um placeholder de URL
-      // — em produção completa, o vídeo seria hospedado e a URL passada aqui.
-      const videoTitle = `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`;
-
-      const res = await fetch("https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-publish", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({
-          user_id: user.id,
-          video_url: "",
-          publish_mode: publishMode,
-          title: videoTitle,
-        }),
-      });
-
-      const data = await res.json();
-      if (data.error) {
-        setTiktokPublishState({ active: false, phase: "", progress: 0, publishId: undefined, error: data.error });
-        return;
-      }
-
-      setTiktokPublishState({
-        active: false,
-        phase: "Concluído",
-        progress: 100,
-        publishId: data.publish_id,
-        error: null,
-      });
-    } catch (err: any) {
-      setTiktokPublishState({ active: false, phase: "", progress: 0, publishId: undefined, error: err.message });
-    }
-  };
-
   const fmtEta = (sec: number) => {
     const s = Math.max(0, Math.round(sec));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -1129,63 +1078,18 @@ export const Inicio = (): JSX.Element => {
               </>
             )}
 
-            {/* Exportação TikTok */}
-            <div className="tiktok-export">
-              <h3 style={{ margin: "20px 0 10px", font: "600 14px Karla,sans-serif", color: "#22304A" }}>Publicar no TikTok</h3>
-              {user ? (
-                <>
-                  <div style={{ marginBottom: 10 }}>
-                    <span style={{ font: "12px Karla,sans-serif", color: "#64748B" }}>Conectado como: {user.display_name}</span>
-                  </div>
-                  <div style={{ display: "grid", gap: 8 }}>
-                    <button
-                      type="button"
-                      disabled={tiktokPublishState.active}
-                      onClick={() => void handleTikTokPublish("draft")}
-                      className="btn morf-button btn--block"
-                      style={{ background: "#F2F5FA", color: "#22304A" }}
-                    >
-                      {tiktokPublishState.active ? "Enviando…" : "📥 Enviar como Rascunho (Inbox)"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={tiktokPublishState.active}
-                      onClick={() => void handleTikTokPublish("direct")}
-                      className="btn morf-button btn--block btn--hero"
-                    >
-                      {tiktokPublishState.active ? "Publicando…" : "🚀 Publicar Diretamente"}
-                    </button>
-                  </div>
-                  {tiktokPublishState.active && (
-                    <div className="export-progress" style={{ marginTop: 10 }}>
-                      <div className="export-progress-phase">{tiktokPublishState.phase}</div>
-                      <div className="transport-progress">
-                        <span>{tiktokPublishState.progress}%</span>
-                        <div>
-                          <i style={{ width: `${tiktokPublishState.progress}%` }} />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {tiktokPublishState.publishId && (
-                    <p style={{ color: "#12805c", font: "600 12px Karla,sans-serif", marginTop: 10 }}>
-                      Publicado no TikTok! ID: {tiktokPublishState.publishId}
-                    </p>
-                  )}
-                  {tiktokPublishState.error && (
-                    <p className="export-error">{tiktokPublishState.error}</p>
-                  )}
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={loginWithTikTok}
-                  className="btn morf-button btn--block btn--hero"
-                >
-                  🎵 Entrar com TikTok para publicar
-                </button>
-              )}
-            </div>
+            {/* Exportação TikTok (lazy loaded) */}
+            <Suspense fallback={null}>
+              <TikTokExportLazy
+                user={user}
+                loginWithTikTok={loginWithTikTok}
+                handleExport={handleExport}
+                cancelExport={cancelExport}
+                resolution={resolution}
+                fps={fps}
+                exportState={exportState}
+              />
+            </Suspense>
           </div>
         </GlassPanel>
       </ControlSection>
