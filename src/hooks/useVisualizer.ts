@@ -114,7 +114,7 @@ interface VisualizerControls {
   startRecording: (resolution: string, fps: number) => Promise<void>;
   stopRecording: () => void;
   exportState: { active: boolean; phase: string; progress: number; etaSec: number; error: string | null };
-  startExport: (resolution: string, fps: number, trimStartSec: number, trimEndSec: number) => Promise<void>;
+  startExport: (resolution: string, fps: number, trimStartSec: number, trimEndSec: number) => Promise<Blob | null>;
   cancelExport: () => void;
   recordingState: { recording: boolean; time: string; size: string };
   audioState: { playing: boolean; duration: number; currentTime: number; loop: boolean };
@@ -2192,6 +2192,7 @@ export function useVisualizer(): VisualizerControls {
       if (!animationRef.current) {
         animationRef.current = requestAnimationFrame(frame);
       }
+      return blob;
     };
 
     // Fallback em tempo real — SÓ quando WebCodecs/H.264 está indisponível (ex.: Safari
@@ -2324,15 +2325,17 @@ export function useVisualizer(): VisualizerControls {
       if (!animationRef.current) {
         animationRef.current = requestAnimationFrame(frame);
       }
+      return blob;
     };
 
     try {
       const hasCodecs = typeof (window as any).VideoEncoder !== 'undefined'
         && typeof (window as any).AudioEncoder !== 'undefined'
         && typeof (window as any).VideoFrame !== 'undefined';
+      let exportedBlob: Blob | null = null;
       if (hasCodecs) {
         try {
-          await runCodecs();
+          exportedBlob = await runCodecs();
         } catch (e) {
           if (cancelExportRef.current || (e instanceof Error && e.message === 'cancelled')) throw e;
           console.warn('[export] caminho WebCodecs falhou — a tentar gravação em tempo real:', e);
@@ -2340,20 +2343,21 @@ export function useVisualizer(): VisualizerControls {
           try { encodersRef.current.a?.close(); } catch { /* noop */ }
           encodersRef.current = { v: null, a: null };
           exportActiveRef.current = false;
-          await runRealtime();
+          exportedBlob = await runRealtime();
         }
       } else {
-        await runRealtime();
+        exportedBlob = await runRealtime();
       }
       exportActiveRef.current = false;
       rngRef.current = Math.random;
       restoreCanvas();
       if (cancelExportRef.current) {
         fail('Exportação cancelada.');
-      } else {
-        setExportState({ active: false, phase: '', progress: 1, etaSec: 0, error: null });
-        window.setTimeout(() => setExportState((s) => (s.active ? s : { ...s, progress: 0 })), 1200);
+        return null;
       }
+      setExportState({ active: false, phase: '', progress: 1, etaSec: 0, error: null });
+      window.setTimeout(() => setExportState((s) => (s.active ? s : { ...s, progress: 0 })), 1200);
+      return exportedBlob;
     } catch (e) {
       const cancelled = cancelExportRef.current || (e instanceof Error && e.message === 'cancelled');
       exportActiveRef.current = false;
@@ -2368,6 +2372,7 @@ export function useVisualizer(): VisualizerControls {
         console.warn('[export] WebCodecs e gravação em tempo real falharam:', e);
         fail('A exportação falhou neste navegador (sem WebCodecs nem gravador).');
       }
+      return null;
     }
   }, [renderBackgroundCanvas]);
 

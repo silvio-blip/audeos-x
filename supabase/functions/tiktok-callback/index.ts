@@ -56,7 +56,12 @@ serve(async (req) => {
       throw new Error(`Falha na troca de código do TikTok: ${JSON.stringify(tokenData)}`);
     }
 
-    const { access_token: tiktokToken, open_id: tiktokOpenId } = tokenData;
+    const {
+      access_token: tiktokToken,
+      refresh_token: tiktokRefreshToken,
+      expires_in: tiktokExpiresIn,
+      open_id: tiktokOpenId,
+    } = tokenData;
 
     // 2. Busca informações do usuário no TikTok
     const userInfoRes = await fetch("https://open.tiktokapis.com/v2/user/info/", {
@@ -121,6 +126,19 @@ serve(async (req) => {
       provider: "tiktok",
       updated_at: new Date().toISOString(),
     }, { onConflict: "id" });
+
+    // 3c. Salva os tokens do TikTok para publicação posterior (Content Posting API)
+    const tiktokExpiresAt = tiktokExpiresIn
+      ? Math.floor(Date.now() / 1000 + Number(tiktokExpiresIn))
+      : null;
+    await supabaseAdmin.from("tiktok_tokens").upsert({
+      user_id: user.id,
+      tiktok_id: tiktokId,
+      access_token: tiktokToken,
+      refresh_token: tiktokRefreshToken || null,
+      expires_at: tiktokExpiresAt,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "user_id" });
 
     // 4. Gera um magic link para obter tokens de sessão
     const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({

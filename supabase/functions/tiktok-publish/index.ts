@@ -102,13 +102,29 @@ serve(async (req) => {
       auth: { persistSession: false },
     });
 
-    const bodyText = await req.text();
-    const body = parseBody(bodyText);
+    // Aceita multipart/form-data (com arquivo) ou x-www-form-urlencoded (com video_url)
+    const contentType = req.headers.get("content-type") || "";
+    let userId = "";
+    let videoUrl = "";
+    let publishMode = "draft";
+    let title = "Àudeo X";
+    let videoFile: File | null = null;
 
-    const userId = body.user_id;
-    const videoUrl = body.video_url;
-    const publishMode = body.publish_mode || "draft";
-    const title = body.title || "Àudeo X";
+    if (contentType.includes("multipart/form-data")) {
+      const form = await req.formData();
+      userId = String(form.get("user_id") || "");
+      publishMode = String(form.get("publish_mode") || "draft");
+      title = String(form.get("title") || "Àudeo X");
+      const fileEntry = form.get("video");
+      if (fileEntry instanceof File && fileEntry.size > 0) videoFile = fileEntry;
+    } else {
+      const bodyText = await req.text();
+      const body = parseBody(bodyText);
+      userId = body.user_id || "";
+      videoUrl = body.video_url || "";
+      publishMode = body.publish_mode || "draft";
+      title = body.title || "Àudeo X";
+    }
 
     if (!userId) {
       return new Response(JSON.stringify({ error: "user_id obrigatório" }), {
@@ -133,11 +149,14 @@ serve(async (req) => {
     const initPayload = {
       source_info: {
         source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
-        video_url: videoUrl || null,
+        video_size: videoFile ? videoFile.size : undefined,
+        chunk_size: videoFile ? videoFile.size : undefined,
+        total_chunk_count: videoFile ? 1 : undefined,
+        video_url: videoUrl || undefined,
       },
       post_info: {
         title,
-        privacy_level: publishMode === "direct" ? "SELF_ONLY" : "SELF_ONLY",
+        privacy_level: "SELF_ONLY",
         disable_duet: false,
         disable_stitch: false,
         disable_comment: false,
@@ -167,11 +186,35 @@ serve(async (req) => {
 
     const { publish_id, upload_url } = initData.data;
 
+    // FILE_UPLOAD: envia o binário para a URL temporária do TikTok
+    if (videoFile && upload_url) {
+      const fileBuffer = await videoFile.arrayBuffer();
+      const uploadRes = await fetch(upload_url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": videoFile.type || "video/mp4",
+          "Content-Length": String(fileBuffer.byteLength),
+          "Content-Range": `bytes 0-${fileBuffer.byteLength - 1}/${fileBuffer.byteLength}`,
+        },
+        body: fileBuffer,
+      });
+      if (!uploadRes.ok) {
+        const errText = await uploadRes.text().catch(() => "");
+        return new Response(JSON.stringify({
+          error: "Falha ao enviar o vídeo para o TikTok",
+          details: errText,
+          publish_id,
+        }), {
+          status: 502,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
     return new Response(JSON.stringify({
       publish_id,
       mode: publishMode,
-      status: videoUrl ? "processing" : "initialized",
-      upload_url,
+      status: "processing",
     }), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },

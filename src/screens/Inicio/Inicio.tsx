@@ -806,50 +806,48 @@ export const Inicio = (): JSX.Element => {
   };
 
   const handleExport = async () => {
-    await startExport(resolution, fps, 0, 0);
-    // Publicação automática no TikTok após exportação
-    if (autoPublishTikTok && user) {
-      await publishVideoToTikTok(publishMode);
+    const blob = await startExport(resolution, fps, 0, 0);
+    // Publicação automática no TikTok após exportação (sem sair do site)
+    if (blob && autoPublishTikTok && user) {
+      await publishVideoToTikTok(publishMode, blob);
     }
   };
 
-  const publishVideoToTikTok = async (mode: "draft" | "direct") => {
+  const publishVideoToTikTok = async (mode: "draft" | "direct", videoBlob: Blob) => {
     if (!user) return;
     const { data: { session } } = await clientSupabase.auth.getSession();
-    if (!session) return;
+    if (!session) {
+      setExportState((s) => ({ ...s, phase: "", error: "Sem sessão ativa. Entra com o TikTok novamente." }));
+      return;
+    }
 
-    const videoBlob = await fetch(`/audeo-x-${Date.now()}.mp4`); // placeholder
-    // Na prática, o vídeo já foi baixado. Para publicar, usamos a Edge Function
-    // com PULL_FROM_URL (se tivermos URL hospedada) ou FILE_UPLOAD.
-    // Aqui tentamos FILE_UPLOAD enviando o blob do último export se disponível.
     setExportState((s) => ({ ...s, phase: "A enviar para o TikTok…", progress: 0 }));
 
     try {
       const formData = new FormData();
-      // Tentamos usar FILE_UPLOAD - o usuário teria que selecionar o arquivo
-      // Como o vídeo já foi baixado, avisamos o usuário para selecionar o arquivo
-      // ou usamos PULL_FROM_URL se tiver uma URL hospedada
+      formData.append("user_id", user.id);
+      formData.append("publish_mode", mode);
+      formData.append("title", `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`);
+      formData.append("video", videoBlob, "audeo-x.mp4");
+
       const res = await fetch("https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-publish", {
         method: "POST",
         headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Bearer ${session.access_token}`,
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
         },
-        body: new URLSearchParams({
-          user_id: user.id,
-          video_url: "", // Sem URL hospedada - modo FILE_UPLOAD pendente
-          publish_mode: mode,
-          title: `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`,
-        }),
+        body: formData,
       });
 
-      const data = await res.json();
-      if (data.error) {
-        setExportState((s) => ({ ...s, phase: "", error: data.error }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        setExportState((s) => ({ ...s, phase: "", error: data.error || `Erro ${res.status} ao publicar no TikTok` }));
         return;
       }
 
       setExportState((s) => ({
         ...s,
+        active: false,
         phase: "Publicado no TikTok!",
         progress: 1,
       }));
