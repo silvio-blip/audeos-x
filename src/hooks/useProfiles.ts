@@ -1,14 +1,11 @@
 import { useEffect, useState, useCallback } from "react";
-import { createClient } from "@supabase/supabase-js";
-
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+import { getSupabase } from "../lib/supabase";
 
 export function useProfiles() {
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey);
+  const supabase = getSupabase();
 
   // Carrega o perfil do usuário logado
   const fetchProfile = useCallback(async () => {

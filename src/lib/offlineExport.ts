@@ -318,12 +318,11 @@ export class Mp4Muxer {
     );
 
     const hasAudio = this.audio.length > 0;
-    // DTS por ordem de emissão (decode order); PTS à frente (B-frames) vira offset ctts.
-    let vacc = 0;
+    // DTS = PTS absoluto (sem B-frames), alinhado com os timestamps absolutos do áudio.
+    // Usar acumulativo causava drift de sincronia entre vídeo e áudio no vídeo exportado.
     for (const s of this.video) {
-      s.dts = vacc;
-      vacc += s.dur;
-      s.ctts = Math.max(0, s.pts - s.dts);
+      s.dts = s.pts;
+      s.ctts = 0;
     }
     const all: Array<{ track: 0 | 1; sample: MuxSample; sec: number }> = [];
     this.video.forEach((s) => all.push({ track: 0, sample: s, sec: s.dts / 90000 }));

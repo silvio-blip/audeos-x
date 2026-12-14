@@ -240,6 +240,7 @@ export function useVisualizer(): VisualizerControls {
   const beatCutStartRef = useRef<number>(-9);
   const shineStartRef = useRef<number>(-9);
   const audioUrlRef = useRef<string | null>(null);
+  const lastAudioTimeUpdateRef = useRef<number>(0);
   const wavUrlRef = useRef<string | null>(null);
   const imageUrlRef = useRef<string | null>(null);
   // Cache de gradientes estáticos por tamanho do canvas
@@ -389,11 +390,12 @@ export function useVisualizer(): VisualizerControls {
   };
 
   const ensureGraph = useCallback(() => {
+    if (!audioRef.current) return false;
     if (!actxRef.current) {
       const AC = window.AudioContext || (window as any).webkitAudioContext;
       if (!AC) return false;
       actxRef.current = new AC();
-      const src = actxRef.current.createMediaElementSource(audioRef.current!);
+      const src = actxRef.current.createMediaElementSource(audioRef.current);
       const analyser = actxRef.current.createAnalyser();
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = 0.3;
@@ -1613,8 +1615,8 @@ export function useVisualizer(): VisualizerControls {
       drawFrame(ts / 1000);
     }
 
-    // Throttle ~15Hz: os medidores de frequência não precisam de 60 re-renders/s.
-    if (ts - lastLevelsTRef.current > 66) {
+    // Throttle ~5Hz: os medidores de frequência não precisam de re-renders frequentes.
+    if (ts - lastLevelsTRef.current > 200) {
       lastLevelsTRef.current = ts;
       setFrequencyLevels({ ...levelsRef.current });
     }
@@ -1638,7 +1640,13 @@ export function useVisualizer(): VisualizerControls {
       audioRef.current.addEventListener('play', () => setAudioState(s => ({ ...s, playing: true })));
       audioRef.current.addEventListener('pause', () => setAudioState(s => ({ ...s, playing: false })));
       audioRef.current.addEventListener('loadedmetadata', () => setAudioState(s => ({ ...s, duration: audioRef.current!.duration })));
-      audioRef.current.addEventListener('timeupdate', () => setAudioState(s => ({ ...s, currentTime: audioRef.current!.currentTime })));
+      audioRef.current.addEventListener('timeupdate', () => {
+        const now = performance.now();
+        if (now - lastAudioTimeUpdateRef.current > 200) {
+          lastAudioTimeUpdateRef.current = now;
+          setAudioState(s => ({ ...s, currentTime: audioRef.current!.currentTime }));
+        }
+      });
       audioRef.current.addEventListener('ended', () => {
         if (!audioState.loop) setAudioState(s => ({ ...s, playing: false }));
       });
@@ -1659,7 +1667,7 @@ export function useVisualizer(): VisualizerControls {
     if (audioRef.current) audioRef.current.currentTime = 0;
   }, []);
 
-  const loadAudio = useCallback((file: File): Promise<void> => {
+  const loadAudio = useCallback(async (file: File): Promise<void> => {
     audioFileRef.current = file;
     // Simulação determinística nova: limpa trackers/partículas e re-semeia o RNG.
     resetSim();
@@ -1712,17 +1720,21 @@ export function useVisualizer(): VisualizerControls {
       audioRef.current.src = audioUrlRef.current;
       audioRef.current.load();
     }
-    // Visual imediato: começa a tocar/reagir logo ao adicionar o áudio.
+    // Garante que o grafo de áudio existe e o contexto está ativo antes de tocar.
     ensureGraph();
-    audioRef.current?.play().catch(() => {});
-    // Resolve quando os metadados estão prontos (UI mostra "a carregar" até lá em ficheiros grandes).
-    return new Promise((resolve) => {
+    await actxRef.current?.resume().catch(() => {});
+    // Aguarda os metadados (duração, etc.) e só então toca — evita falha silenciosa do play()
+    // em navegadores que bloqueiam autoplay antes do elemento estar pronto.
+    await new Promise<void>((resolve) => {
       const el = audioRef.current;
       if (!el) { resolve(); return; }
       const done = () => resolve();
       el.addEventListener('loadedmetadata', done, { once: true });
       window.setTimeout(done, 4000);
     });
+    if (audioFileRef.current === file && audioRef.current) {
+      await audioRef.current.play().catch(() => {});
+    }
   }, [ensureGraph]);
 
   const loadImage = useCallback((file: File): Promise<void> => {
@@ -1875,6 +1887,11 @@ export function useVisualizer(): VisualizerControls {
 
   const startExport = useCallback(async (resolution: string, fps: number, trimStartSec = 0, trimEndSec = 0) => {
     if (exportActiveRef.current) return;
+    cancelExportRef.current = false;
+    exportActiveRef.current = true;
+    setExportState({ active: true, phase: '', progress: 0, etaSec: 0, error: null });
+    // Para o loop de animação da prévia para focar 100% na exportação.
+    if (animationRef.current) cancelAnimationFrame(animationRef.current);
     const file = audioFileRef.current;
     if (!file) {
       setExportState({ active: false, phase: '', progress: 0, etaSec: 0, error: 'Carrega primeiro um ficheiro de áudio.' });
@@ -1900,7 +1917,7 @@ export function useVisualizer(): VisualizerControls {
     const setProgress = (phase: string, progress: number) => {
       const nowMs = performance.now();
       const p = clamp(progress, 0, 1);
-      if (p < 1 && nowMs - lastProgAt < 90) return;
+      if (p < 1 && nowMs - lastProgAt < 150) return;
       lastProgAt = nowMs;
       const elapsed = (nowMs - wallStart) / 1000;
       const etaSec = p > 0.02 ? (elapsed * (1 - p)) / p : 0;
@@ -2120,14 +2137,15 @@ export function useVisualizer(): VisualizerControls {
       resetSim();
       audioRef.current?.pause();
 
-      // Mesma grelha fixa 1/60 da prévia, fora de tempo real:
-      // desenha e codifica frame a frame, cedendo controle ao navegador a CADA passo
-      // para evitar travamento total da UI.
+      // Renderização acelerada mas sem travar a UI:
+      // desenha e codifica frame a frame, cedendo controle ao navegador frequentemente
+      // para que o áudio e a interface continuem responsivos.
       const mono = decMono(decAudio);
       const stepsPerOut = Math.max(1, Math.round(60 / fps));
       const totalSteps = Math.max(1, Math.ceil((endSec - startSec) * 60));
+      const progStep = Math.max(1, Math.floor(totalSteps / 100)); // atualiza progresso a cada 1%
       let outIdx = 0;
-      let lastYieldAt = performance.now();
+      let framesSinceYield = 0;
       for (let k = 0; k < totalSteps; k++) {
         if (cancelExportRef.current) throw new Error('cancelled');
         if (vEnc.encodeQueueSize > 5) await waitForQueue(vEnc, 3);
@@ -2145,10 +2163,15 @@ export function useVisualizer(): VisualizerControls {
           vf.close();
           outIdx++;
         }
-        // Cede controle ao navegador apenas a cada 100ms para não saturar a UI
-        const nowMs = performance.now();
-        if (nowMs - lastYieldAt > 100) {
-          lastYieldAt = nowMs;
+        // Atualiza barra de progresso a cada 1% do vídeo
+        if (k % progStep === 0) {
+          setProgress('A exportar…', k / totalSteps);
+        }
+        // Cede controle ao navegador a cada 5 frames para não bloquear a thread principal
+        // e travar áudio/interface durante a exportação.
+        framesSinceYield++;
+        if (framesSinceYield >= 5) {
+          framesSinceYield = 0;
           await tick();
         }
       }
@@ -2164,6 +2187,11 @@ export function useVisualizer(): VisualizerControls {
       if (blob.size < 1024) throw new Error('ficheiro vazio');
       downloadBlob(blob, `audeo-x-${Date.now()}.mp4`);
       setProgress('Concluído', 1);
+      // Reinicia o loop de animação da prévia após a exportação terminar.
+      exportActiveRef.current = false;
+      if (!animationRef.current) {
+        animationRef.current = requestAnimationFrame(frame);
+      }
     };
 
     // Fallback em tempo real — SÓ quando WebCodecs/H.264 está indisponível (ex.: Safari
@@ -2292,6 +2320,10 @@ export function useVisualizer(): VisualizerControls {
       if (blob.size < 1024) throw new Error('ficheiro vazio');
       downloadBlob(blob, `audeo-x-${Date.now()}.${ext}`);
       setProgress('Concluído', 1);
+      exportActiveRef.current = false;
+      if (!animationRef.current) {
+        animationRef.current = requestAnimationFrame(frame);
+      }
     };
 
     try {
