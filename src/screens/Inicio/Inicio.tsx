@@ -559,7 +559,7 @@ export const Inicio = (): JSX.Element => {
         .from("tiktok_tokens")
         .select("access_token")
         .eq("user_id", user.id)
-        .single();
+        .maybeSingle();
       if (!cancelled) setTiktokConnected(!!data?.access_token);
     })();
     return () => { cancelled = true; };
@@ -1126,10 +1126,10 @@ export const Inicio = (): JSX.Element => {
               </div>
             ) : (
               <>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12, padding: "10px 12px", borderRadius: 10, background: autoPublishTikTok ? "#fe2c5514" : "#ffffff", border: `1px solid ${autoPublishTikTok ? "#fe2c55" : "#e2e8f0"}` }}>
+                <div className={cn("tiktok-auto-card", autoPublishTikTok && "is-on")}>
                   <div>
-                    <div style={{ font: "700 13px Karla,sans-serif", color: "#22304A" }}>🎵 Publicar no TikTok automaticamente</div>
-                    <div style={{ font: "400 11px Karla,sans-serif", color: "#64748B", marginTop: 2 }}>
+                    <div className="tt-title">🎵 Publicar no TikTok automaticamente</div>
+                    <div className="tt-sub">
                       {autoPublishTikTok ? (user ? "Após exportar, o vídeo é enviado direto." : "Ativado — entra com o TikTok para publicar.") : "Desativado — só faz download."}
                     </div>
                   </div>
@@ -1139,9 +1139,10 @@ export const Inicio = (): JSX.Element => {
                     aria-checked={autoPublishTikTok}
                     aria-label="Auto-publicar no TikTok após exportar"
                     onClick={() => setAutoPublishTikTok(!autoPublishTikTok)}
-                    style={{ position: "relative", width: 52, height: 28, borderRadius: 999, border: "none", cursor: "pointer", flexShrink: 0, background: autoPublishTikTok ? "#fe2c55" : "#cbd5e1", transition: "background .2s" }}
                   >
-                    <span style={{ position: "absolute", top: 3, left: autoPublishTikTok ? 27 : 3, width: 22, height: 22, borderRadius: "50%", background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,.3)", transition: "left .2s" }} />
+                    <span aria-hidden="true" className={cn("switch morf-switch", autoPublishTikTok && "is-on")}>
+                      <span className="switch-thumb" />
+                    </span>
                   </button>
                 </div>
                 {autoPublishTikTok && (
@@ -1150,7 +1151,7 @@ export const Inicio = (): JSX.Element => {
                     <select
                       value={publishMode}
                       onChange={(e) => setPublishMode(e.target.value as "draft" | "direct")}
-                      style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #e2e8f0", fontSize: 12 }}
+                      className="tiktok-auto-select"
                     >
                       <option value="draft">Rascunho (Inbox)</option>
                       <option value="direct">Publicar Diretamente</option>

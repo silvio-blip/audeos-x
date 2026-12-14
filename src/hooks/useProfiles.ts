@@ -16,7 +16,7 @@ export function useProfiles() {
       .from("profiles")
       .select("*")
       .eq("id", user.id)
-      .single();
+      .maybeSingle();
 
     if (error && error.code !== "PGRST116") {
       console.error("[profiles] fetch error:", error);

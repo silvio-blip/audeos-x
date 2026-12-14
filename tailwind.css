@@ -694,6 +694,27 @@ html,body,#app{background:linear-gradient(145deg,#F0F3F7,#E4EBF3);color:var(--mo
 }
 .switch.is-on .switch-thumb{transform:translateX(22px)}
 
+/* Cartão do toggle "Publicar no TikTok" — mesmo tema morf/glass dos restantes painéis */
+.tiktok-auto-card{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 14px;margin-bottom:12px;border-radius:18px;
+  background:var(--morf-surface);border:none;
+  box-shadow:var(--morf-shadow-sm),var(--morf-bevel);
+  transition:box-shadow .2s ease,background .2s ease;
+}
+.tiktok-auto-card.is-on{
+  background:linear-gradient(145deg,#FFE9EF,#FDE7EE);
+  box-shadow:var(--morf-inset-sm),0 0 0 2px rgba(254,44,85,.35),var(--morf-bevel);
+}
+.tiktok-auto-card .tt-title{font:700 13px Karla,sans-serif;color:#22304A}
+.tiktok-auto-card .tt-sub{font:400 11px Karla,sans-serif;color:#64748B;margin-top:2px}
+.tiktok-auto-card .switch{cursor:pointer;border:none;padding:0}
+.tiktok-auto-select{
+  border:none;border-radius:12px;background:var(--morf-well);
+  box-shadow:var(--morf-inset-sm);color:#22304A;
+  padding:8px 10px;font:600 12px Karla,sans-serif;cursor:pointer;
+}
+
 /* Preview 9:16: moldura neumórfica volumosa, canvas escuro intacto */
 .preview-content,.morf-frame{
   padding:14px;border-radius:28px;box-sizing:border-box;
