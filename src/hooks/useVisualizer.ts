@@ -2061,6 +2061,21 @@ export function useVisualizer(): VisualizerControls {
         });
       }
 
+      // Telemóveis: sem AAC, o PCM em MP4 não reproduz ("formato não suportado"/sem som).
+      // Nesse caso cai já para o gravador nativo (MediaRecorder), que gera um formato
+      // que o próprio aparelho reproduz, com a faixa de áudio capturada do grafo.
+      const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+      if (isMobile) {
+        let aacOk = false;
+        try {
+          const s = await (window as any).AudioEncoder?.isConfigSupported({
+            codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: chCount, bitrate: 256000,
+          });
+          aacOk = !!s?.supported;
+        } catch { aacOk = false; }
+        if (!aacOk) throw new Error('mobile-sem-aac');
+      }
+
       let aEnc: any = null;
       const audioDone = (async () => {
         const chans = decAudio.chans.slice(0, chCount);

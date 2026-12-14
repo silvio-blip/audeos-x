@@ -547,6 +547,24 @@ export const Inicio = (): JSX.Element => {
   const [authLoading, setAuthLoading] = useState(false);
   const [autoPublishTikTok, setAutoPublishTikTok] = useState(false);
   const [publishMode, setPublishMode] = useState<"draft" | "direct">("draft");
+  // null = a verificar; true = token salvo; false = precisa reconectar (login antigo sem token)
+  const [tiktokConnected, setTiktokConnected] = useState<boolean | null>(null);
+
+  // Verifica se há token do TikTok salvo (necessário para publicar automaticamente).
+  useEffect(() => {
+    if (!user) { setTiktokConnected(null); return; }
+    let cancelled = false;
+    (async () => {
+      const { data } = await clientSupabase
+        .from("tiktok_tokens")
+        .select("access_token")
+        .eq("user_id", user.id)
+        .single();
+      if (!cancelled) setTiktokConnected(!!data?.access_token);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   // Aplica preferências salvas do perfil ao carregar o usuário
   useEffect(() => {
@@ -841,7 +859,13 @@ export const Inicio = (): JSX.Element => {
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.error) {
-        setExportState((s) => ({ ...s, phase: "", error: data.error || `Erro ${res.status} ao publicar no TikTok` }));
+        const errMsg = data.error || `Erro ${res.status} ao publicar no TikTok`;
+        if (res.status === 401 || /token/i.test(errMsg)) {
+          setTiktokConnected(false);
+          setExportState((s) => ({ ...s, phase: "", error: "Token do TikTok em falta. Toca em \"Reconectar TikTok\" no topo e entra de novo (só uma vez)." }));
+        } else {
+          setExportState((s) => ({ ...s, phase: "", error: errMsg }));
+        }
         return;
       }
 
@@ -1102,18 +1126,25 @@ export const Inicio = (): JSX.Element => {
               </div>
             ) : (
               <>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-                  <input
-                    type="checkbox"
-                    checked={autoPublishTikTok}
-                    onChange={(e) => setAutoPublishTikTok(e.target.checked)}
-                    style={{ accentColor: "#fe2c55" }}
-                  />
-                  <label style={{ font: "600 12px Karla,sans-serif", color: "#22304A", cursor: "pointer" }}>
-                    Auto-publicar no TikTok após exportar
-                  </label>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12, padding: "10px 12px", borderRadius: 10, background: autoPublishTikTok ? "#fe2c5514" : "#ffffff", border: `1px solid ${autoPublishTikTok ? "#fe2c55" : "#e2e8f0"}` }}>
+                  <div>
+                    <div style={{ font: "700 13px Karla,sans-serif", color: "#22304A" }}>🎵 Publicar no TikTok automaticamente</div>
+                    <div style={{ font: "400 11px Karla,sans-serif", color: "#64748B", marginTop: 2 }}>
+                      {autoPublishTikTok ? (user ? "Após exportar, o vídeo é enviado direto." : "Ativado — entra com o TikTok para publicar.") : "Desativado — só faz download."}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoPublishTikTok}
+                    aria-label="Auto-publicar no TikTok após exportar"
+                    onClick={() => setAutoPublishTikTok(!autoPublishTikTok)}
+                    style={{ position: "relative", width: 52, height: 28, borderRadius: 999, border: "none", cursor: "pointer", flexShrink: 0, background: autoPublishTikTok ? "#fe2c55" : "#cbd5e1", transition: "background .2s" }}
+                  >
+                    <span style={{ position: "absolute", top: 3, left: autoPublishTikTok ? 27 : 3, width: 22, height: 22, borderRadius: "50%", background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,.3)", transition: "left .2s" }} />
+                  </button>
                 </div>
-                {autoPublishTikTok && user && (
+                {autoPublishTikTok && (
                   <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
                     <label style={{ font: "12px Karla,sans-serif", color: "#64748B" }}>Modo:</label>
                     <select
@@ -1124,6 +1155,7 @@ export const Inicio = (): JSX.Element => {
                       <option value="draft">Rascunho (Inbox)</option>
                       <option value="direct">Publicar Diretamente</option>
                     </select>
+                    {!user && <span style={{ font: "400 11px Karla,sans-serif", color: "#fe2c55" }}>Entra com o TikTok acima para ativar</span>}
                   </div>
                 )}
                 <button
@@ -1199,8 +1231,18 @@ export const Inicio = (): JSX.Element => {
                 <div>
                   <div style={{ font: "600 12px Karla,sans-serif", color: "#22304A" }}>{user.display_name}</div>
                   <div style={{ font: "11px Karla,sans-serif", color: "#64748B" }}>{user.email_is_synthetic ? "Conta TikTok" : user.provider}</div>
+                  {tiktokConnected === true && (
+                    <div style={{ font: "600 11px Karla,sans-serif", color: "#059669" }}>● TikTok conectado — pode publicar</div>
+                  )}
+                  {tiktokConnected === false && (
+                    <div style={{ font: "600 11px Karla,sans-serif", color: "#dc2626" }}>● Reconectar necessário (login antigo)</div>
+                  )}
                 </div>
-                <button type="button" onClick={logout} className="btn btn--mini" style={{ marginLeft: 8, padding: "6px 10px" }}>Sair</button>
+                {tiktokConnected === false ? (
+                  <button type="button" onClick={loginWithTikTok} className="btn btn--hero btn--mini" style={{ marginLeft: 8, padding: "6px 10px" }}>Reconectar TikTok</button>
+                ) : (
+                  <button type="button" onClick={logout} className="btn btn--mini" style={{ marginLeft: 8, padding: "6px 10px" }}>Sair</button>
+                )}
               </div>
             ) : (
               <button type="button" onClick={loginWithTikTok} disabled={authLoading} className="btn btn--hero" style={{ width: "100%" }}>
