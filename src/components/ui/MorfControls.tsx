@@ -374,12 +374,22 @@ export const DropZone = memo(({
           </>
         ) : error ? (
           <>
-            <span className="drop-zone-title drop-zone-error">⚠ {error}</span>
+            <span className="drop-zone-title drop-zone-error">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ display: "inline", verticalAlign: "-2px", marginRight: "6px" }}>
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 8v4M12 16h.01" />
+              </svg>
+              {error}
+            </span>
             <span className="drop-zone-hint">{formats} · até {maxLabel}</span>
           </>
         ) : fileName ? (
           <>
-            <span className="drop-zone-check" aria-hidden="true">✓</span>
+            <span className="drop-zone-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+            </span>
             <span className="drop-zone-filename">{fileName}</span>
             <span className="drop-zone-hint">{fileMeta} · clica para trocar</span>
           </>

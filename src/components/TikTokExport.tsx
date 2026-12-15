@@ -17,7 +17,7 @@ interface TikTokExportProps {
   user: AuthUser | null;
   selectedVideo: ExportedVideoItem | null;
   loginWithTikTok: () => void;
-  onEnsureExport: () => Promise<ExportedVideoItem | null>;
+  onEnsureExport: () => Promise<{ blockedByQuota?: boolean; video: ExportedVideoItem | null }>;
   onPublishBlob: (mode: "draft" | "direct", blob: Blob) => Promise<{ publishId?: string; error?: string }>;
 }
 
@@ -57,7 +57,18 @@ export const TikTokExport = memo<TikTokExportProps>(({
         publishId: undefined,
         error: null,
       });
-      targetVideo = await onEnsureExport();
+      const ensureRes = await onEnsureExport();
+      if (ensureRes.blockedByQuota) {
+        setPublishState({
+          active: false,
+          phase: "",
+          progress: 0,
+          publishId: undefined,
+          error: null,
+        });
+        return;
+      }
+      targetVideo = ensureRes.video;
       if (!targetVideo) {
         setPublishState({
           active: false,

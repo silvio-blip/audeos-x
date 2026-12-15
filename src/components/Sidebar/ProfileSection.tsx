@@ -14,6 +14,7 @@ export interface ProfileInfo {
 interface ProfileSectionProps {
   user: AuthUser;
   tiktokConnected: boolean | null;
+  emailVerified?: boolean;
   profileInfo: ProfileInfo;
   onSaveProfileInfo: (info: ProfileInfo) => Promise<void> | void;
   onBackToEditor: () => void;
@@ -24,6 +25,7 @@ interface ProfileSectionProps {
 export const ProfileSection = memo<ProfileSectionProps>(({
   user,
   tiktokConnected,
+  emailVerified,
   profileInfo,
   onSaveProfileInfo,
   onBackToEditor,
@@ -69,7 +71,7 @@ export const ProfileSection = memo<ProfileSectionProps>(({
           className="btn morf-button profile-back-btn"
           onClick={onBackToEditor}
         >
-          ‹ Voltar ao editor
+          Voltar ao editor
         </button>
       </div>
 
@@ -97,8 +99,8 @@ export const ProfileSection = memo<ProfileSectionProps>(({
                 )}
               >
                 {tiktokConnected === false
-                  ? "● Reconexão com TikTok recomendada"
-                  : "● TikTok pronto para publicar"}
+                  ? "Reconexão com TikTok recomendada"
+                  : "TikTok pronto para publicar"}
               </div>
             </div>
           </div>
@@ -106,7 +108,10 @@ export const ProfileSection = memo<ProfileSectionProps>(({
           <div className="profile-summary-list">
             <div className="profile-summary-row">
               <span>E-mail</span>
-              <strong>{draft.email || "Não definido"}</strong>
+              <strong>
+                {draft.email || "Não definido"}
+                {emailVerified && draft.email ? " (Confirmado)" : ""}
+              </strong>
             </div>
             <div className="profile-summary-row">
               <span>Telefone</span>
@@ -180,7 +185,7 @@ export const ProfileSection = memo<ProfileSectionProps>(({
                   type="tel"
                   className="morf-well profile-input"
                   value={draft.phone}
-                  placeholder="+244 / +351 / +55 ..."
+                  placeholder="+351 / +55 ..."
                   maxLength={32}
                   onChange={(e) => setDraft((d) => ({ ...d, phone: e.target.value }))}
                 />
@@ -209,7 +214,7 @@ export const ProfileSection = memo<ProfileSectionProps>(({
               </button>
               {savedOk && (
                 <span className="profile-saved-msg" role="status">
-                  ✓ Informações guardadas!
+                  Informações guardadas.
                 </span>
               )}
             </div>
