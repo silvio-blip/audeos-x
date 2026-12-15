@@ -357,7 +357,8 @@ export class Mp4Muxer {
     if (hasAudio) traks.push(this.buildTrack(2, this.audio, this.aSampleRate, false, movieDur));
 
     const moov = box('moov', mvhd, ...traks);
-    return new Blob([ftyp, mdatHeader, ...all.map((a) => a.sample.data), moov], { type: 'video/mp4' });
+    const parts = [ftyp, mdatHeader, ...all.map((a) => a.sample.data), moov] as unknown as BlobPart[];
+    return new Blob(parts, { type: 'video/mp4' });
   }
 
   private buildTrack(trackId: number, samples: MuxSample[], timescale: number, isVideo: boolean, movieDur: number): Uint8Array {

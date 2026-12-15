@@ -1,16 +1,26 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { getSupabase } from "../lib/supabase";
 
+export interface UserProfile {
+  id: string;
+  preferences?: Record<string, any>;
+  updated_at?: string;
+}
+
 export function useProfiles() {
-  const [profile, setProfile] = useState<any>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const saveTimerRef = useRef<number | null>(null);
 
   const supabase = getSupabase();
 
-  // Carrega o perfil do usuário logado
   const fetchProfile = useCallback(async () => {
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setProfile(null); setLoading(false); return; }
+    if (!user) {
+      setProfile(null);
+      setLoading(false);
+      return;
+    }
 
     const { data, error } = await supabase
       .from("profiles")
@@ -21,41 +31,57 @@ export function useProfiles() {
     if (error && error.code !== "PGRST116") {
       console.error("[profiles] fetch error:", error);
     }
-    setProfile(data || null);
+    setProfile((data as UserProfile | null) || null);
     setLoading(false);
   }, [supabase]);
 
   useEffect(() => {
-    fetchProfile();
+    void fetchProfile();
 
-    // Escuta mudanças de auth para recarregar o perfil
-    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
+    const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
-        fetchProfile();
+        void fetchProfile();
       }
     });
-    return () => subscription?.unsubscribe?.();
+    return () => {
+      data?.subscription?.unsubscribe?.();
+    };
   }, [supabase, fetchProfile]);
 
-  // Salva preferências visuais do usuário
-  const savePreferences = useCallback(async (prefs: Record<string, any>) => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
 
-    const { error } = await supabase
-      .from("profiles")
-      .upsert({
-        id: user.id,
-        preferences: prefs,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: "id" });
-
-    if (error) {
-      console.error("[profiles] save error:", error);
-      return false;
+  // Debounced preference persistence so dragging sliders never floods network requests
+  const savePreferences = useCallback((prefs: Record<string, any>) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
     }
-    setProfile(prev => prev ? { ...prev, preferences: prefs } : null);
-    return true;
+    saveTimerRef.current = window.setTimeout(async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { error } = await supabase
+        .from("profiles")
+        .upsert(
+          {
+            id: user.id,
+            preferences: prefs,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "id" }
+        );
+
+      if (error) {
+        console.error("[profiles] save error:", error);
+        return;
+      }
+      setProfile((prev) => (prev ? { ...prev, preferences: prefs } : null));
+    }, 600);
   }, [supabase]);
 
   return { profile, loading, savePreferences };

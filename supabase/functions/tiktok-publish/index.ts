@@ -174,9 +174,9 @@ serve(async (req) => {
     });
 
     const initData = await initRes.json();
-    if (initData.error || !initData.data?.publish_id) {
+    if ((initData.error?.code && initData.error.code !== "ok") || !initData.data?.publish_id) {
       return new Response(JSON.stringify({
-        error: "Falha ao iniciar publicação no TikTok",
+        error: initData.error?.message || "Falha ao iniciar publicação no TikTok",
         details: initData,
       }), {
         status: 400,
