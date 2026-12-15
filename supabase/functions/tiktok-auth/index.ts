@@ -21,34 +21,18 @@ const TIKTOK_SCOPES = "user.info.basic,video.upload,video.publish";
 // Redirect URI sem query parameters (requerimento do TikTok Developer Portal)
 const TIKTOK_CALLBACK_URI = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth";
 
-function getFrontendUrl(req: Request, url: URL): string {
-  const paramUrl = url.searchParams.get("frontend_url");
-  if (paramUrl) return paramUrl;
+function getFrontendUrl(req: Request): string {
   const origin = req.headers.get("origin") || "";
   if (origin) return origin;
   const envUrl = Deno.env.get("FRONTEND_URL");
   if (envUrl) return envUrl;
-  return "https://audeos-x.vercel.app";
+  return "http://localhost:5173";
 }
 
-function generateState(frontendUrl: string): string {
+function generateState(): string {
   const array = new Uint8Array(16);
   crypto.getRandomValues(array);
-  const nonce = Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("");
-  return btoa(JSON.stringify({ nonce, frontend_url: frontendUrl }));
-}
-
-function parseState(stateParam: string | null): string {
-  if (!stateParam) return "https://audeos-x.vercel.app";
-  try {
-    const decoded = JSON.parse(atob(stateParam));
-    if (decoded && decoded.frontend_url) {
-      return decoded.frontend_url;
-    }
-  } catch (e) {
-    console.error("[tiktok-auth] Could not parse state parameter:", e);
-  }
-  return "https://audeos-x.vercel.app";
+  return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function redirectToFrontend(frontendUrl: string, params: Record<string, string>): Response {
@@ -62,28 +46,28 @@ serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  const url = new URL(req.url);
-  const frontendUrl = getFrontendUrl(req, url);
-
   try {
+    const url = new URL(req.url);
     const code = url.searchParams.get("code");
     const error = url.searchParams.get("error");
     const errorDescription = url.searchParams.get("error_description");
-    const stateParam = url.searchParams.get("state");
 
     console.log(`[tiktok-auth] Request received: ${req.method} ${url.pathname}`);
     console.log(`[tiktok-auth] Query params: code=${code ? "PRESENT" : "ABSENT"}, error=${error || "none"}`);
-    console.log(`[tiktok-auth] Detected Frontend URL: ${frontendUrl}`);
 
     if (!TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !SUPABASE_URL || !SVR_ROLE_KEY) {
       console.error("[tiktok-auth] ERROR: Credenciais do TikTok não configuradas nas Edge Functions");
       throw new Error("Credenciais do TikTok não configuradas nas Edge Functions");
     }
 
+    console.log("[tiktok-auth] Credenciais OK");
+
+    const frontendUrl = getFrontendUrl(req);
+    console.log(`[tiktok-auth] Frontend URL: ${frontendUrl}`);
+
     const supabaseAdmin = createClient(SUPABASE_URL, SVR_ROLE_KEY, {
       auth: { persistSession: false },
     });
-
 
     // =====================================================================
     // CALLBACK — TikTok redireciona para cá com o 'code'
@@ -302,8 +286,7 @@ serve(async (req) => {
       // 6. Redireciona de volta ao frontend com os tokens de sessão
       console.log("[tiktok-auth] === ETAPA 6: Redireciona para frontend ===");
 
-      const callbackFrontendUrl = parseState(stateParam) || frontendUrl;
-      return redirectToFrontend(callbackFrontendUrl, {
+      return redirectToFrontend(frontendUrl, {
         access_token: sessionAccessToken,
         refresh_token: sessionRefreshToken || "",
         provider: "tiktok",
@@ -319,7 +302,7 @@ serve(async (req) => {
     // =====================================================================
     console.log("[tiktok-auth] === ETAPA: Login - redireciona para TikTok ===");
 
-    const state = generateState(frontendUrl);
+    const state = generateState();
 
     const authUrl =
       `https://www.tiktok.com/v2/auth/authorize/` +

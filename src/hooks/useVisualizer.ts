@@ -298,7 +298,6 @@ export function useVisualizer(): VisualizerControls {
   const lastAudioTimeUpdateRef = useRef<number>(0);
   const wavUrlRef = useRef<string | null>(null);
   const imageUrlRef = useRef<string | null>(null);
-  const revokeTimersRef = useRef<Set<number>>(new Set());
   const bgGradRef = useRef<{ key: string; grad: CanvasGradient } | null>(null);
   const vignetteRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
   const lastDrawTsRef = useRef<number>(-100);
@@ -2238,33 +2237,26 @@ export function useVisualizer(): VisualizerControls {
       const waitForQueue = (enc: any, max: number) =>
         new Promise<void>((resolve) => {
           let done = false;
-          let iv = 0;
-          const finishWait = () => {
-            if (done) return;
-            done = true;
-            if (iv) window.clearInterval(iv);
-            try {
-              enc?.removeEventListener?.('dequeue', check);
-            } catch {
-              /* noop */
-            }
-            resolve();
-          };
           const check = () => {
+            if (done) return;
             if (cancelExportRef.current || !enc || enc.state === 'closed' || enc.encodeQueueSize <= max) {
-              finishWait();
+              done = true;
+              clearInterval(iv);
+              try {
+                enc?.removeEventListener?.('dequeue', check);
+              } catch {
+                /* noop */
+              }
+              resolve();
             }
           };
-          if (cancelExportRef.current || !enc || enc.state === 'closed' || enc.encodeQueueSize <= max) {
-            resolve();
-            return;
-          }
-          iv = window.setInterval(check, 4);
+          const iv = setInterval(check, 8);
           try {
             enc?.addEventListener?.('dequeue', check);
           } catch {
             /* noop */
           }
+          check();
         });
 
       const flushGuard = async (enc: any, ms: number) => {
@@ -2325,11 +2317,7 @@ export function useVisualizer(): VisualizerControls {
         a.href = url;
         a.download = name;
         a.click();
-        const tid = window.setTimeout(() => {
-          revokeTimersRef.current.delete(tid);
-          URL.revokeObjectURL(url);
-        }, 1500);
-        revokeTimersRef.current.add(tid);
+        URL.revokeObjectURL(url);
       };
 
       const runCodecs = async (): Promise<Blob> => {
@@ -2405,11 +2393,10 @@ export function useVisualizer(): VisualizerControls {
               aEnc.configure({ codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: chCount, bitrate: 256000 });
               encodersRef.current.a = aEnc;
               let sliceAt = performance.now();
-              const fullFrameBuf = new Float32Array(1024 * chCount);
               for (let pos = startSample; pos < endSample; pos += 1024) {
                 if (cancelExportRef.current) break;
                 const frames = Math.min(1024, endSample - pos);
-                const data = frames === 1024 ? fullFrameBuf : new Float32Array(frames * chCount);
+                const data = new Float32Array(frames * chCount);
                 for (let c = 0; c < chCount; c++) {
                   data.set(chans[c].subarray(pos, pos + frames), c * frames);
                 }
@@ -2421,13 +2408,10 @@ export function useVisualizer(): VisualizerControls {
                   timestamp: Math.round(((pos - startSample) / sr) * 1e6),
                   data: data.buffer,
                 });
-                try {
-                  aEnc.encode(ad);
-                } finally {
-                  ad.close();
-                }
-                if (aEnc.encodeQueueSize > 10) await waitForQueue(aEnc, 5);
-                if (performance.now() - sliceAt > 14) {
+                aEnc.encode(ad);
+                ad.close();
+                if (aEnc.encodeQueueSize > 8) await waitForQueue(aEnc, 4);
+                if (performance.now() - sliceAt > 12) {
                   sliceAt = performance.now();
                   await yieldFast();
                 }
@@ -2525,12 +2509,9 @@ export function useVisualizer(): VisualizerControls {
         let lastPaintAt = sliceStart;
 
         for (let k = 0; k < totalSteps; k++) {
-          if (cancelExportRef.current) {
-            mux.clear();
-            throw new Error('cancelled');
-          }
-          if (vEnc.encodeQueueSize > 8) {
-            await waitForQueue(vEnc, 4);
+          if (cancelExportRef.current) throw new Error('cancelled');
+          if (vEnc.encodeQueueSize > 4) {
+            await waitForQueue(vEnc, 2);
             sliceStart = performance.now();
           }
 
@@ -2546,11 +2527,8 @@ export function useVisualizer(): VisualizerControls {
               timestamp: Math.round((outIdx * 1e6) / fps),
               duration: Math.round(1e6 / fps),
             });
-            try {
-              vEnc.encode(vf, { keyFrame: outIdx % (fps * 2) === 0 });
-            } finally {
-              vf.close();
-            }
+            vEnc.encode(vf, { keyFrame: outIdx % (fps * 2) === 0 });
+            vf.close();
             outIdx++;
           }
 
@@ -2558,10 +2536,10 @@ export function useVisualizer(): VisualizerControls {
             setProgress('A exportar…', 0.05 + 0.9 * (k / totalSteps));
           }
 
-          // Time-budgeted yield (max 14ms per slice) keeps weak PCs completely responsive
+          // Time-budgeted yield (max 12ms per slice) keeps weak PCs completely responsive
           const now = performance.now();
-          if (now - sliceStart >= 14) {
-            if (now - lastPaintAt >= 180) {
+          if (now - sliceStart >= 12) {
+            if (now - lastPaintAt >= 120) {
               lastPaintAt = now;
               await yieldPaint();
             } else {
@@ -2573,17 +2551,11 @@ export function useVisualizer(): VisualizerControls {
 
         setProgress('A finalizar…', 0.96);
         await yieldPaint();
-        if (encError) {
-          mux.clear();
-          throw new Error('codificador de vídeo falhou');
-        }
+        if (encError) throw new Error('codificador de vídeo falhou');
         await flushGuard(vEnc, 60000);
         vEnc.close();
         encodersRef.current.v = null;
-        if (cancelExportRef.current) {
-          mux.clear();
-          throw new Error('cancelled');
-        }
+        if (cancelExportRef.current) throw new Error('cancelled');
 
         const blob = mux.finish();
         if (blob.size < 1024) throw new Error('ficheiro vazio');
@@ -2805,10 +2777,7 @@ export function useVisualizer(): VisualizerControls {
 
   // Cleanup on unmount
   useEffect(() => {
-    const timers = revokeTimersRef.current;
     return () => {
-      timers.forEach((id) => window.clearTimeout(id));
-      timers.clear();
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
       if (wavUrlRef.current) URL.revokeObjectURL(wavUrlRef.current);
       if (imageUrlRef.current) URL.revokeObjectURL(imageUrlRef.current);

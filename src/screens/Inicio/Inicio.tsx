@@ -9,22 +9,10 @@ import { FilesSection } from "../../components/Sidebar/FilesSection";
 import { TransportSection } from "../../components/Sidebar/TransportSection";
 import { VisualSection } from "../../components/Sidebar/VisualSection";
 import { FrequencySection } from "../../components/Sidebar/FrequencySection";
-import { ExportSection, type AutoPublishStatus, type EnsureExportResult } from "../../components/Sidebar/ExportSection";
+import { ExportSection, type AutoPublishStatus } from "../../components/Sidebar/ExportSection";
 import { ProfileSection, type ProfileInfo } from "../../components/Sidebar/ProfileSection";
-import { UnlockModal } from "../../components/UnlockModal";
 import { TikTokIcon } from "../../components/icons/TikTokIcon";
 import type { ExportedVideoItem } from "../../components/TikTokExport";
-import {
-  MAX_FREE_EXPORTS,
-  getRemainingExports,
-  hasVerifiedIdentity,
-  isExportUnlimited,
-  loadExportQuota,
-  mergeQuotaWithRemote,
-  saveExportQuota,
-  type ExportQuotaState,
-} from "../../lib/exportQuota";
-import { consumeEmailConfirmationRedirect } from "../../lib/emailVerification";
 
 const STORAGE_USER_KEY = "audeox_tiktok_user";
 const STORAGE_PROFILE_INFO_KEY = "audeox_profile_info";
@@ -247,15 +235,6 @@ export const Inicio = (): JSX.Element => {
   const [colorA, setColorA] = useState("#00f5d4");
   const [colorB, setColorB] = useState("#7b2ff7");
   const [volume, setVolumeLocal] = useState(90);
-  const [exportQuota, setExportQuota] = useState<ExportQuotaState>(() => loadExportQuota());
-  const exportQuotaRef = useRef<ExportQuotaState>(exportQuota);
-  exportQuotaRef.current = exportQuota;
-  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
-  const [unlockNotice, setUnlockNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    saveExportQuota(exportQuota);
-  }, [exportQuota]);
 
   // Check stored TikTok token
   useEffect(() => {
@@ -314,15 +293,9 @@ export const Inicio = (): JSX.Element => {
           bio: ai.bio ?? prev.bio,
         }));
       }
-      if (p.exportQuota && typeof p.exportQuota === "object") {
-        setExportQuota((prev) =>
-          mergeQuotaWithRemote(prev, p.exportQuota as Partial<ExportQuotaState>, Boolean(user))
-        );
-      }
     }
   }, [
     profile,
-    user,
     setMode,
     setPalette,
     setCustomColors,
@@ -344,137 +317,33 @@ export const Inicio = (): JSX.Element => {
     setTimerPosition,
   ]);
 
-  // Persist preferences when visual state, profileInfo or exportQuota changes (debounced inside useProfiles)
+  // Persist preferences when visual state or profileInfo changes (debounced inside useProfiles)
   const prefsKeyRef = useRef<string>("");
   useEffect(() => {
     if (!user) return;
-    const payload = {
-      ...(visualState as unknown as Record<string, unknown>),
-      accountInfo: profileInfo,
-      exportQuota,
-    };
+    const payload = { ...(visualState as unknown as Record<string, unknown>), accountInfo: profileInfo };
     const key = JSON.stringify(payload);
     if (prefsKeyRef.current === key) return;
     prefsKeyRef.current = key;
     savePreferences(payload);
-  }, [user, visualState, profileInfo, exportQuota, savePreferences]);
-
-  // Handle e-mail confirmation redirect (?unlock_email=1) separately without touching TikTok session
-  useEffect(() => {
-    let active = true;
-    void consumeEmailConfirmationRedirect(location.search, location.hash).then(async (res) => {
-      if (!active || !res.handled) return;
-      if (res.error) {
-        setUnlockNotice(res.error);
-        setUnlockModalOpen(true);
-        return;
-      }
-      if (res.verifiedEmail) {
-        const cur = exportQuotaRef.current;
-        const cleanName = cur.fullName.trim() || user?.display_name || "";
-        const cleanPhone = cur.phone.trim();
-        const readyToUnlock = Boolean(user) && cleanName.length >= 2 && cleanPhone.length >= 7;
-        const nextQuota: ExportQuotaState = {
-          ...cur,
-          fullName: cleanName,
-          emailVerified: true,
-          verifiedEmail: res.verifiedEmail,
-          unlocked: readyToUnlock ? true : cur.unlocked,
-          unlockedAt: readyToUnlock ? cur.unlockedAt || new Date().toISOString() : cur.unlockedAt,
-          pendingUnlockAfterTikTok: !readyToUnlock,
-        };
-        setExportQuota(nextQuota);
-        saveExportQuota(nextQuota);
-        setProfileInfo((prev) => {
-          const nextInfo = {
-            ...prev,
-            fullName: cleanName || prev.fullName,
-            email: res.verifiedEmail!,
-            phone: cleanPhone || prev.phone,
-          };
-          try {
-            localStorage.setItem(STORAGE_PROFILE_INFO_KEY, JSON.stringify(nextInfo));
-          } catch {
-            /* noop */
-          }
-          return nextInfo;
-        });
-        setUnlockNotice(
-          readyToUnlock
-            ? "E-mail confirmado e acesso ilimitado desbloqueado."
-            : "E-mail confirmado. Conecta a tua conta TikTok para concluir o desbloqueio."
-        );
-        setUnlockModalOpen(true);
-      }
-    });
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [user, visualState, profileInfo, savePreferences]);
 
   // Handle TikTok OAuth callback & session restore
   useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
     const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
-    const isUnlockEmailRedirect = searchParams.get("unlock_email") === "1";
     const getParam = (k: string) => searchParams.get(k) ?? hashParams.get(k);
 
-    const accessToken = isUnlockEmailRedirect ? null : getParam("access_token");
-    const refreshToken = isUnlockEmailRedirect ? null : getParam("refresh_token");
-    const error = isUnlockEmailRedirect ? null : getParam("error");
-    const paramUserId = isUnlockEmailRedirect ? null : getParam("user_id");
+    const accessToken = getParam("access_token");
+    const refreshToken = getParam("refresh_token");
+    const error = getParam("error");
+    const paramUserId = getParam("user_id");
 
     if (error) {
       console.error("[auth] callback error:", error);
       setAuthLoading(false);
       return;
     }
-
-    const finalizePendingUnlockForUser = async (authUser: AuthUser) => {
-      const cur = exportQuotaRef.current;
-      if (!cur.pendingUnlockAfterTikTok || !hasVerifiedIdentity(cur)) return;
-
-      const unlockedQuota: ExportQuotaState = {
-        ...cur,
-        unlocked: true,
-        pendingUnlockAfterTikTok: false,
-        unlockedAt: cur.unlockedAt || new Date().toISOString(),
-      };
-      setExportQuota(unlockedQuota);
-      saveExportQuota(unlockedQuota);
-
-      const nextProfile: ProfileInfo = {
-        fullName: cur.fullName.trim() || authUser.display_name,
-        email: cur.verifiedEmail,
-        phone: cur.phone.trim(),
-        handle: profileInfo.handle,
-        bio: profileInfo.bio,
-      };
-      setProfileInfo(nextProfile);
-      try {
-        localStorage.setItem(STORAGE_PROFILE_INFO_KEY, JSON.stringify(nextProfile));
-      } catch {
-        /* noop */
-      }
-
-      const payload = {
-        ...(visualState as unknown as Record<string, unknown>),
-        accountInfo: nextProfile,
-        exportQuota: unlockedQuota,
-      };
-      savePreferences(payload);
-      await clientSupabase.from("profiles").upsert(
-        {
-          id: authUser.id,
-          display_name: nextProfile.fullName || authUser.display_name,
-          preferences: payload,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "id" }
-      );
-      setUnlockModalOpen(false);
-    };
 
     const saveAuthUser = (u: AuthUser) => {
       setUser(u);
@@ -483,7 +352,6 @@ export const Inicio = (): JSX.Element => {
       } catch {
         /* noop */
       }
-      void finalizePendingUnlockForUser(u);
     };
 
     const extractUser = (u: any): AuthUser => ({
@@ -568,14 +436,6 @@ export const Inicio = (): JSX.Element => {
       } catch {
         /* noop */
       }
-      const nextQuota: ExportQuotaState = {
-        ...exportQuotaRef.current,
-        fullName: nextInfo.fullName || exportQuotaRef.current.fullName,
-        phone: nextInfo.phone || exportQuotaRef.current.phone,
-      };
-      setExportQuota(nextQuota);
-      saveExportQuota(nextQuota);
-
       if (user) {
         const updatedUser: AuthUser = {
           ...user,
@@ -587,19 +447,14 @@ export const Inicio = (): JSX.Element => {
         } catch {
           /* noop */
         }
-        const payload = {
-          ...(visualState as unknown as Record<string, unknown>),
-          accountInfo: nextInfo,
-          exportQuota: nextQuota,
-        };
-        savePreferences(payload);
+        savePreferences({ ...(visualState as unknown as Record<string, unknown>), accountInfo: nextInfo });
         await clientSupabase
           .from("profiles")
           .upsert(
             {
               id: user.id,
               display_name: nextInfo.fullName || user.display_name,
-              preferences: payload,
+              preferences: { ...(visualState as unknown as Record<string, unknown>), accountInfo: nextInfo },
               updated_at: new Date().toISOString(),
             },
             { onConflict: "id" }
@@ -609,141 +464,8 @@ export const Inicio = (): JSX.Element => {
     [user, visualState, savePreferences, clientSupabase]
   );
 
-  const handleUpdateQuotaDraft = useCallback((patch: Partial<ExportQuotaState>) => {
-    setExportQuota((prev) => {
-      const next = { ...prev, ...patch };
-      saveExportQuota(next);
-      return next;
-    });
-  }, []);
-
-  const handleUnlockEmailConfirmed = useCallback(
-    (payload: { fullName: string; phone: string; verifiedEmail: string }) => {
-      const nextQuota: ExportQuotaState = {
-        ...exportQuotaRef.current,
-        fullName: payload.fullName,
-        phone: payload.phone,
-        verifiedEmail: payload.verifiedEmail,
-        emailVerified: true,
-        pendingUnlockAfterTikTok: !user,
-      };
-      setExportQuota(nextQuota);
-      saveExportQuota(nextQuota);
-      setProfileInfo((prev) => {
-        const nextInfo = {
-          ...prev,
-          fullName: payload.fullName || prev.fullName,
-          phone: payload.phone || prev.phone,
-          email: payload.verifiedEmail,
-        };
-        try {
-          localStorage.setItem(STORAGE_PROFILE_INFO_KEY, JSON.stringify(nextInfo));
-        } catch {
-          /* noop */
-        }
-        return nextInfo;
-      });
-    },
-    [user]
-  );
-
-  const handleFinalizeUnlock = useCallback(
-    async (payload: { fullName: string; phone: string; verifiedEmail: string }) => {
-      const unlockedQuota: ExportQuotaState = {
-        ...exportQuotaRef.current,
-        fullName: payload.fullName,
-        phone: payload.phone,
-        verifiedEmail: payload.verifiedEmail,
-        emailVerified: true,
-        unlocked: Boolean(user),
-        unlockedAt: new Date().toISOString(),
-        pendingUnlockAfterTikTok: !user,
-      };
-      setExportQuota(unlockedQuota);
-      saveExportQuota(unlockedQuota);
-
-      const nextInfo: ProfileInfo = {
-        ...profileInfo,
-        fullName: payload.fullName,
-        phone: payload.phone,
-        email: payload.verifiedEmail,
-      };
-      setProfileInfo(nextInfo);
-      try {
-        localStorage.setItem(STORAGE_PROFILE_INFO_KEY, JSON.stringify(nextInfo));
-      } catch {
-        /* noop */
-      }
-
-      if (user) {
-        const updatedUser: AuthUser = {
-          ...user,
-          display_name: payload.fullName || user.display_name,
-        };
-        setUser(updatedUser);
-        try {
-          localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(updatedUser));
-        } catch {
-          /* noop */
-        }
-
-        const prefPayload = {
-          ...(visualState as unknown as Record<string, unknown>),
-          accountInfo: nextInfo,
-          exportQuota: unlockedQuota,
-        };
-        savePreferences(prefPayload);
-        await clientSupabase.from("profiles").upsert(
-          {
-            id: user.id,
-            display_name: nextInfo.fullName || user.display_name,
-            preferences: prefPayload,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-        setUnlockNotice(null);
-        setUnlockModalOpen(false);
-      }
-    },
-    [user, profileInfo, visualState, savePreferences, clientSupabase]
-  );
-
-  const handleConnectTikTokFromUnlock = useCallback(
-    (payload: { fullName: string; phone: string; verifiedEmail: string }) => {
-      const nextQuota: ExportQuotaState = {
-        ...exportQuotaRef.current,
-        fullName: payload.fullName,
-        phone: payload.phone,
-        verifiedEmail: payload.verifiedEmail,
-        emailVerified: true,
-        pendingUnlockAfterTikTok: true,
-      };
-      setExportQuota(nextQuota);
-      saveExportQuota(nextQuota);
-      setProfileInfo((prev) => {
-        const nextInfo = {
-          ...prev,
-          fullName: payload.fullName,
-          phone: payload.phone,
-          email: payload.verifiedEmail,
-        };
-        try {
-          localStorage.setItem(STORAGE_PROFILE_INFO_KEY, JSON.stringify(nextInfo));
-        } catch {
-          /* noop */
-        }
-        return nextInfo;
-      });
-      loginWithTikTok();
-    },
-    [loginWithTikTok]
-  );
-
   const isRail = sidebarMode === "rail";
   const isProfile = sidebarMode === "profile" && Boolean(user);
-  const isUnlimited = isExportUnlimited(exportQuota, Boolean(user));
-  const exportsRemaining = getRemainingExports(exportQuota, Boolean(user));
   const visibleSection = hoverSection ?? activeSection;
 
   useEffect(() => {
@@ -977,10 +699,10 @@ export const Inicio = (): JSX.Element => {
       };
       setExportedVideos((prev) => {
         const next = [item, ...prev];
-        if (next.length > 6) {
-          const evicted = next.slice(6);
+        if (next.length > 10) {
+          const evicted = next.slice(10);
           evicted.forEach((v) => URL.revokeObjectURL(v.url));
-          return next.slice(0, 6);
+          return next.slice(0, 10);
         }
         return next;
       });
@@ -990,36 +712,15 @@ export const Inicio = (): JSX.Element => {
     [fileMeta.audio?.name, resolution, fps]
   );
 
-  const openUnlockModal = useCallback((notice?: string) => {
-    setUnlockNotice(notice ?? null);
-    setUnlockModalOpen(true);
-  }, []);
-
-  const runExportOnly = useCallback(async (): Promise<EnsureExportResult> => {
-    const unlimitedNow = isExportUnlimited(exportQuotaRef.current, Boolean(user));
-    if (!unlimitedNow && exportQuotaRef.current.used >= MAX_FREE_EXPORTS) {
-      openUnlockModal(
-        "Atingiste o limite de 3 exportações gratuitas. Confirma o teu nome, telemóvel, e-mail e conta TikTok para continuar sem limites."
-      );
-      return { blockedByQuota: true, video: null };
-    }
-
+  const runExportOnly = useCallback(async (): Promise<ExportedVideoItem | null> => {
     const blob = await startExport(resolution, fps, 0, 0);
-    if (!blob) return { video: null };
-
-    setExportQuota((prev) => {
-      const next = { ...prev, used: prev.used + 1 };
-      saveExportQuota(next);
-      return next;
-    });
-
-    return { video: registerExportedBlob(blob) };
-  }, [user, openUnlockModal, startExport, resolution, fps, registerExportedBlob]);
+    if (!blob) return null;
+    return registerExportedBlob(blob);
+  }, [startExport, resolution, fps, registerExportedBlob]);
 
   const handleExport = useCallback(async (): Promise<ExportedVideoItem | null> => {
     setAutoPublishStatus({ state: "idle" });
-    const res = await runExportOnly();
-    const item = res.video;
+    const item = await runExportOnly();
     if (!item) return null;
 
     if (autoPublishTikTok) {
@@ -1132,9 +833,6 @@ export const Inicio = (): JSX.Element => {
           user={user}
           exportedVideos={exportedVideos}
           selectedVideo={selectedExportedVideo}
-          exportsRemaining={exportsRemaining}
-          maxFreeExports={MAX_FREE_EXPORTS}
-          isUnlimited={isUnlimited}
           onResolutionChange={setResolution}
           onFpsChange={setFps}
           onShowTimerChange={setShowTimer}
@@ -1148,7 +846,6 @@ export const Inicio = (): JSX.Element => {
           onDownloadExportedVideo={handleDownloadExportedVideo}
           onRemoveExportedVideo={handleRemoveExportedVideo}
           onLoginWithTikTok={loginWithTikTok}
-          onOpenUnlockModal={() => openUnlockModal()}
           onPublishBlob={publishBlobToTikTok}
         />
       ),
@@ -1190,8 +887,6 @@ export const Inicio = (): JSX.Element => {
       user,
       exportedVideos,
       selectedExportedVideo,
-      exportsRemaining,
-      isUnlimited,
       setShowTimer,
       setTimerPosition,
       handleExport,
@@ -1201,7 +896,6 @@ export const Inicio = (): JSX.Element => {
       handleDownloadExportedVideo,
       handleRemoveExportedVideo,
       loginWithTikTok,
-      openUnlockModal,
       publishBlobToTikTok,
     ]
   );
@@ -1329,7 +1023,6 @@ export const Inicio = (): JSX.Element => {
           <ProfileSection
             user={user}
             tiktokConnected={tiktokConnected}
-            emailVerified={exportQuota.emailVerified}
             profileInfo={effectiveProfileInfo}
             onSaveProfileInfo={handleSaveProfileInfo}
             onBackToEditor={() => setSidebarMode("expanded")}
@@ -1460,28 +1153,6 @@ export const Inicio = (): JSX.Element => {
         />
       </div>
 
-      {!isProfile && (
-        isUnlimited ? (
-          <div className="quota-hud is-unlimited" role="status" aria-label="Exportações ilimitadas">
-            <span className="quota-hud-dot" aria-hidden="true" />
-            <span>Exportações ilimitadas</span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className={cn("quota-hud", exportsRemaining === 0 && "is-exhausted")}
-            onClick={() => openUnlockModal()}
-            aria-label={`Exportações restantes: ${exportsRemaining} de ${MAX_FREE_EXPORTS}. Clica para desbloquear acesso ilimitado.`}
-          >
-            <span className="quota-hud-dot" aria-hidden="true" />
-            <span>
-              Exportações restantes: <strong>{exportsRemaining}/{MAX_FREE_EXPORTS}</strong>
-            </span>
-            <span className="quota-hud-action">Desbloquear</span>
-          </button>
-        )
-      )}
-
       {isRail && !isProfile && (
         <div className="mobile-mini-transport" role="region" aria-label="Controles rápidos de reprodução">
           <button
@@ -1491,7 +1162,7 @@ export const Inicio = (): JSX.Element => {
             disabled={!audioState.duration}
             aria-label={audioState.playing ? "Pausar áudio" : "Reproduzir áudio"}
           >
-            {audioState.playing ? "Pausa" : "Play"}
+            {audioState.playing ? "❚❚ Pausa" : "▶ Play"}
           </button>
           <button
             type="button"
@@ -1500,7 +1171,7 @@ export const Inicio = (): JSX.Element => {
             disabled={!audioState.duration}
             aria-label="Parar áudio"
           >
-            Stop
+            ■ Stop
           </button>
           <button
             type="button"
@@ -1509,26 +1180,10 @@ export const Inicio = (): JSX.Element => {
             aria-pressed={audioState.loop}
             aria-label="Alternar repetição em loop"
           >
-            Loop
+            ↻ Loop
           </button>
         </div>
       )}
-
-      <UnlockModal
-        open={unlockModalOpen}
-        user={user}
-        quota={exportQuota}
-        remainingExports={exportsRemaining}
-        externalNotice={unlockNotice}
-        onClose={() => {
-          setUnlockModalOpen(false);
-          setUnlockNotice(null);
-        }}
-        onUpdateDraft={handleUpdateQuotaDraft}
-        onEmailConfirmed={handleUnlockEmailConfirmed}
-        onConnectTikTok={handleConnectTikTokFromUnlock}
-        onFinalizeUnlock={handleFinalizeUnlock}
-      />
     </main>
   );
 };

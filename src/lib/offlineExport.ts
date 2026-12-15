@@ -44,7 +44,7 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   return new Blob([out], { type: 'audio/wav' });
 }
 
-// ---------- FFT 2048 (Cooley–Tukey iterativo com tabelas pré-calculadas) ----------
+// ---------- FFT 2048 (Cooley–Tukey iterativo) ----------
 const FFT_N = 2048;
 const fftRe = new Float32Array(FFT_N);
 const fftIm = new Float32Array(FFT_N);
@@ -63,81 +63,50 @@ const fftWinNorm = (() => {
   return sum / 2;
 })();
 
-const fftBitRev = (() => {
-  const rev = new Uint16Array(FFT_N);
-  for (let i = 1, j = 0; i < FFT_N; i++) {
-    let bit = FFT_N >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    rev[i] = j;
-  }
-  return rev;
-})();
-
-const fftStages: Array<{ len: number; half: number; wr: Float32Array; wi: Float32Array }> = (() => {
-  const stages: Array<{ len: number; half: number; wr: Float32Array; wi: Float32Array }> = [];
-  for (let len = 2; len <= FFT_N; len <<= 1) {
-    const half = len >> 1;
-    const wr = new Float32Array(half);
-    const wi = new Float32Array(half);
-    const ang = (-2 * Math.PI) / len;
-    for (let j = 0; j < half; j++) {
-      wr[j] = Math.cos(ang * j);
-      wi[j] = Math.sin(ang * j);
-    }
-    stages.push({ len, half, wr, wi });
-  }
-  return stages;
-})();
-
-const DB_SCALE = 255 / 70;
-const INV_LOG10 = 1 / Math.LN10;
-
 // Escreve em `out` (1024 bytes) as magnitudes equivalentes a getByteFrequencyData
 // para a janela de 2048 amostras centrada em `centerSample`.
 export function computeFrameBytes(samples: Float32Array, centerSample: number, out: Uint8Array): void {
-  const N = FFT_N, H = N >> 1;
-  const sLen = samples.length;
-  const base = centerSample - H;
-
+  const N = FFT_N, H = N / 2;
   for (let i = 0; i < N; i++) {
-    const idx = base + i;
-    const rev = fftBitRev[i];
-    const s = idx >= 0 && idx < sLen ? samples[idx] : 0;
-    fftRe[rev] = s * fftWin[i];
-    fftIm[rev] = 0;
+    const idx = centerSample - H + i;
+    const s = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    fftRe[i] = s * fftWin[i];
+    fftIm[i] = 0;
   }
-
-  for (let s = 0; s < fftStages.length; s++) {
-    const { len, half, wr, wi } = fftStages[s];
+  // Bit reversal
+  for (let i = 1, j = 0; i < N; i++) {
+    let bit = N >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let tmp = fftRe[i]; fftRe[i] = fftRe[j]; fftRe[j] = tmp;
+      tmp = fftIm[i]; fftIm[i] = fftIm[j]; fftIm[j] = tmp;
+    }
+  }
+  // Butterflies
+  for (let len = 2; len <= N; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang), wi = Math.sin(ang);
     for (let i = 0; i < N; i += len) {
+      let cwr = 1, cwi = 0;
+      const half = len >> 1;
       for (let j = 0; j < half; j++) {
-        const a = i + j;
-        const b = a + half;
-        const cwr = wr[j];
-        const cwi = wi[j];
-        const bre = fftRe[b];
-        const bim = fftIm[b];
-        const vr = bre * cwr - bim * cwi;
-        const vi = bre * cwi + bim * cwr;
-        const ur = fftRe[a];
-        const ui = fftIm[a];
-        fftRe[a] = ur + vr;
-        fftIm[a] = ui + vi;
-        fftRe[b] = ur - vr;
-        fftIm[b] = ui - vi;
+        const ur = fftRe[i + j], ui = fftIm[i + j];
+        const vr = fftRe[i + j + half] * cwr - fftIm[i + j + half] * cwi;
+        const vi = fftRe[i + j + half] * cwi + fftIm[i + j + half] * cwr;
+        fftRe[i + j] = ur + vr; fftIm[i + j] = ui + vi;
+        fftRe[i + j + half] = ur - vr; fftIm[i + j + half] = ui - vi;
+        const nwr = cwr * wr - cwi * wi;
+        cwi = cwr * wi + cwi * wr;
+        cwr = nwr;
       }
     }
   }
-
   // Mapeamento dB -> byte igual ao AnalyserNode (min -100, max -30), sem reforço extra.
-  const invNorm = 1 / fftWinNorm;
   for (let k = 0; k < H; k++) {
-    const re = fftRe[k];
-    const im = fftIm[k];
-    const mag = Math.sqrt(re * re + im * im) * invNorm;
-    const db = 20 * Math.log(mag + 1e-7) * INV_LOG10;
-    out[k] = clamp((db + 100) * DB_SCALE, 0, 255);
+    const mag = Math.hypot(fftRe[k], fftIm[k]) / fftWinNorm;
+    const db = 20 * Math.log10(mag + 1e-7);
+    out[k] = clamp(((db + 100) / 70) * 255, 0, 255);
   }
 }
 
@@ -340,12 +309,6 @@ export class Mp4Muxer {
     });
   }
 
-  clear() {
-    this.video.length = 0;
-    this.audio.length = 0;
-    this.vDesc = null;
-  }
-
   finish(): Blob {
     const ftyp = box(
       'ftyp',
@@ -395,10 +358,7 @@ export class Mp4Muxer {
 
     const moov = box('moov', mvhd, ...traks);
     const parts = [ftyp, mdatHeader, ...all.map((a) => a.sample.data), moov] as unknown as BlobPart[];
-    const blob = new Blob(parts, { type: 'video/mp4' });
-    this.clear();
-    all.length = 0;
-    return blob;
+    return new Blob(parts, { type: 'video/mp4' });
   }
 
   private buildTrack(trackId: number, samples: MuxSample[], timescale: number, isVideo: boolean, movieDur: number): Uint8Array {

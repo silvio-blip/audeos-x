@@ -39,11 +39,6 @@ export interface AutoPublishStatus {
   publishId?: string;
 }
 
-export interface EnsureExportResult {
-  blockedByQuota?: boolean;
-  video: ExportedVideoItem | null;
-}
-
 interface ExportSectionProps {
   resolution: string;
   fps: number;
@@ -56,15 +51,12 @@ interface ExportSectionProps {
   user: AuthUser | null;
   exportedVideos: ExportedVideoItem[];
   selectedVideo: ExportedVideoItem | null;
-  exportsRemaining: number;
-  maxFreeExports: number;
-  isUnlimited: boolean;
   onResolutionChange: (v: string) => void;
   onFpsChange: (v: number) => void;
   onShowTimerChange: (v: boolean) => void;
   onTimerPositionChange: (v: "top" | "bottom") => void;
   onExport: () => Promise<ExportedVideoItem | null>;
-  onExportOnly: () => Promise<EnsureExportResult>;
+  onExportOnly: () => Promise<ExportedVideoItem | null>;
   onCancelExport: () => void;
   onToggleAutoPublish: () => void;
   onPublishModeChange: (v: "draft" | "direct") => void;
@@ -72,7 +64,6 @@ interface ExportSectionProps {
   onDownloadExportedVideo: (item: ExportedVideoItem) => void;
   onRemoveExportedVideo: (id: string) => void;
   onLoginWithTikTok: () => void;
-  onOpenUnlockModal: () => void;
   onPublishBlob: (mode: "draft" | "direct", blob: Blob) => Promise<{ publishId?: string; error?: string }>;
 }
 
@@ -101,9 +92,6 @@ export const ExportSection = memo<ExportSectionProps>(({
   user,
   exportedVideos,
   selectedVideo,
-  exportsRemaining,
-  maxFreeExports,
-  isUnlimited,
   onResolutionChange,
   onFpsChange,
   onShowTimerChange,
@@ -117,7 +105,6 @@ export const ExportSection = memo<ExportSectionProps>(({
   onDownloadExportedVideo,
   onRemoveExportedVideo,
   onLoginWithTikTok,
-  onOpenUnlockModal,
   onPublishBlob,
 }) => (
   <ControlSection id="export" title="Exportar Vídeo">
@@ -148,32 +135,6 @@ export const ExportSection = memo<ExportSectionProps>(({
             options={TIMER_POSITION_OPTIONS}
           />
         )}
-
-        <div className={cn("export-quota-card", isUnlimited && "is-unlimited", !isUnlimited && exportsRemaining === 0 && "is-exhausted")}>
-          <div className="export-quota-text">
-            <strong>
-              {isUnlimited
-                ? "Exportações ilimitadas"
-                : `Exportações restantes: ${exportsRemaining}/${maxFreeExports}`}
-            </strong>
-            <span>
-              {isUnlimited
-                ? "Conta e e-mail verificados."
-                : exportsRemaining === 0
-                  ? "Limite gratuito atingido."
-                  : "Mesma regra com ou sem TikTok."}
-            </span>
-          </div>
-          {!isUnlimited && (
-            <button
-              type="button"
-              className="btn btn--mini export-quota-unlock-btn"
-              onClick={onOpenUnlockModal}
-            >
-              Desbloquear
-            </button>
-          )}
-        </div>
 
         {exportState.active ? (
           <div className="export-progress">
@@ -245,16 +206,9 @@ export const ExportSection = memo<ExportSectionProps>(({
             <button
               type="button"
               onClick={() => void onExport()}
-              className="btn morf-button btn--block btn--hero export-primary-btn"
+              className="btn morf-button btn--block btn--hero"
             >
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
-                <path d="M8 5.5v13l10-6.5-10-6.5z" />
-              </svg>
-              <span>
-                {!isUnlimited && exportsRemaining === 0
-                  ? "Desbloquear para exportar"
-                  : "Exportar vídeo"}
-              </span>
+              ▶ Exportar vídeo (automático)
             </button>
 
             {autoPublishStatus.state !== "idle" && (
@@ -323,9 +277,7 @@ export const ExportSection = memo<ExportSectionProps>(({
                         title="Baixar vídeo"
                         onClick={() => onDownloadExportedVideo(item)}
                       >
-                        <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M12 4v11m0 0l-4-4m4 4l4-4M4 19h16" />
-                        </svg>
+                        ↓
                       </button>
                       <button
                         type="button"
@@ -334,9 +286,7 @@ export const ExportSection = memo<ExportSectionProps>(({
                         title="Remover da lista"
                         onClick={() => onRemoveExportedVideo(item.id)}
                       >
-                        <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                          <path d="M18 6L6 18M6 6l12 12" />
-                        </svg>
+                        ✕
                       </button>
                     </div>
                   </div>
