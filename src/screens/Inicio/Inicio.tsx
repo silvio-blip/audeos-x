@@ -153,6 +153,7 @@ export const Inicio = (): JSX.Element => {
     }
   });
   const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [autoPublishTikTok, setAutoPublishTikTok] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_AUTO_PUB_KEY) === "1";
@@ -236,7 +237,8 @@ export const Inicio = (): JSX.Element => {
   const [colorB, setColorB] = useState("#7b2ff7");
   const [volume, setVolumeLocal] = useState(90);
 
-  // Check stored TikTok token
+  // Check stored TikTok token via Edge Function (tiktok_tokens é server-only;
+  // o cliente nunca lê tokens diretamente)
   useEffect(() => {
     if (!user) {
       setTiktokConnected(null);
@@ -244,12 +246,23 @@ export const Inicio = (): JSX.Element => {
     }
     let cancelled = false;
     (async () => {
-      const { data } = await clientSupabase
-        .from("tiktok_tokens")
-        .select("access_token")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      if (!cancelled) setTiktokConnected(Boolean((data as { access_token?: string } | null)?.access_token));
+      try {
+        const { data: { session } } = await clientSupabase.auth.getSession();
+        if (!session) {
+          if (!cancelled) setTiktokConnected(false);
+          return;
+        }
+        const res = await fetch("https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-status", {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+          },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled) setTiktokConnected(Boolean(data.connected));
+      } catch {
+        if (!cancelled) setTiktokConnected(false);
+      }
     })();
     return () => {
       cancelled = true;
@@ -341,7 +354,9 @@ export const Inicio = (): JSX.Element => {
 
     if (error) {
       console.error("[auth] callback error:", error);
+      setAuthError(`Falha no login com TikTok (${error}). Tenta entrar novamente.`);
       setAuthLoading(false);
+      window.history.replaceState({}, document.title, "/");
       return;
     }
 
@@ -409,6 +424,7 @@ export const Inicio = (): JSX.Element => {
   }, []);
 
   const loginWithTikTok = useCallback(() => {
+    setAuthError(null);
     const frontendUrl = window.location.origin;
     const authUrl = `https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-auth?frontend_url=${encodeURIComponent(
       frontendUrl
@@ -1035,6 +1051,7 @@ export const Inicio = (): JSX.Element => {
               <AuthBar
                 user={user}
                 authLoading={authLoading}
+                authError={authError}
                 tiktokConnected={tiktokConnected}
                 displayNameOverride={effectiveProfileInfo.fullName}
                 onLogin={loginWithTikTok}

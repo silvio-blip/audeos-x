@@ -12,6 +12,7 @@ export interface AuthUser {
 interface AuthBarProps {
   user: AuthUser | null;
   authLoading: boolean;
+  authError?: string | null;
   tiktokConnected: boolean | null;
   displayNameOverride?: string;
   onLogin: () => void;
@@ -22,6 +23,7 @@ interface AuthBarProps {
 export const AuthBar = memo<AuthBarProps>(({
   user,
   authLoading,
+  authError,
   tiktokConnected,
   displayNameOverride,
   onLogin,
@@ -76,15 +78,18 @@ export const AuthBar = memo<AuthBarProps>(({
           </div>
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={onLogin}
-          disabled={authLoading}
-          className="btn btn--hero btn--block auth-login-btn"
-        >
-          <TikTokIcon size={18} />
-          <span>{authLoading ? "Entrando com TikTok…" : "Entrar com TikTok"}</span>
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={onLogin}
+            disabled={authLoading}
+            className="btn btn--hero btn--block auth-login-btn"
+          >
+            <TikTokIcon size={18} />
+            <span>{authLoading ? "Entrando com TikTok…" : "Entrar com TikTok"}</span>
+          </button>
+          {authError && <div className="auth-status auth-status--warn">{authError}</div>}
+        </>
       )}
     </div>
   );
