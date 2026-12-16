@@ -26,12 +26,22 @@ const ALLOWED_FRONTEND_URLS = [
   "https://audeos-x.vercel.app",
   "http://localhost:5173",
   "http://localhost:4173",
+  "http://localhost:3000",
 ];
 
 function normalizeFrontendUrl(candidate: string | null | undefined): string | null {
   if (!candidate) return null;
   const clean = candidate.replace(/\/$/, "");
-  return ALLOWED_FRONTEND_URLS.includes(clean) ? clean : null;
+  if (ALLOWED_FRONTEND_URLS.includes(clean)) return clean;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol === "https:" && parsed.hostname.endsWith(".run.app")) {
+      return clean;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function getFrontendUrl(req: Request): string {

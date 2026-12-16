@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { TikTokIcon } from "./icons/TikTokIcon";
 import type { AuthUser } from "./Sidebar/AuthBar";
 
@@ -45,7 +45,20 @@ export const TikTokExport = memo<TikTokExportProps>(({
   }>({ active: false, phase: "", progress: 0, publishId: undefined, error: null });
 
   const [directVideoFile, setDirectVideoFile] = useState<{ file: File; url: string } | null>(null);
+  const directVideoUrlRef = useRef<string | null>(null);
   const directVideoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    directVideoUrlRef.current = directVideoFile?.url ?? null;
+  }, [directVideoFile]);
+
+  useEffect(() => {
+    return () => {
+      if (directVideoUrlRef.current) {
+        URL.revokeObjectURL(directVideoUrlRef.current);
+      }
+    };
+  }, []);
 
   const handleTikTokPublish = useCallback(async (publishMode: "draft" | "direct") => {
     if (!user) {
@@ -112,6 +125,7 @@ export const TikTokExport = memo<TikTokExportProps>(({
 
   const handleDirectVideoChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
     if (!VIDEO_EXTS.some((ext) => file.name.toLowerCase().endsWith(ext))) {
       setPublishState({
@@ -120,6 +134,16 @@ export const TikTokExport = memo<TikTokExportProps>(({
         progress: 0,
         publishId: undefined,
         error: `Formato não suportado (${file.name}). Use MP4, MOV, WEBM, MKV ou AVI.`,
+      });
+      return;
+    }
+    if (file.size === 0) {
+      setPublishState({
+        active: false,
+        phase: "",
+        progress: 0,
+        publishId: undefined,
+        error: "O arquivo de vídeo selecionado está vazio.",
       });
       return;
     }
@@ -133,9 +157,12 @@ export const TikTokExport = memo<TikTokExportProps>(({
       });
       return;
     }
+    if (directVideoUrlRef.current) {
+      URL.revokeObjectURL(directVideoUrlRef.current);
+    }
     const url = URL.createObjectURL(file);
+    setPublishState((prev) => ({ ...prev, error: null, publishId: undefined }));
     setDirectVideoFile({ file, url });
-    event.target.value = "";
   }, []);
 
   const handleRemoveDirectVideo = useCallback(() => {
@@ -199,6 +226,7 @@ export const TikTokExport = memo<TikTokExportProps>(({
   return (
     <div className="tiktok-export">
       <h3 className="tiktok-export-heading">Publicar no TikTok</h3>
+
       {user ? (
         <>
           <div className="tiktok-export-user">
@@ -207,7 +235,7 @@ export const TikTokExport = memo<TikTokExportProps>(({
 
           {/* Upload direto de vídeo */}
           <div className="tiktok-direct-upload">
-            <label className="tiktok-video-drop">
+            <div className="tiktok-video-drop">
               <input
                 type="file"
                 accept=".mp4,.mov,.webm,.mkv,.avi"
@@ -215,17 +243,26 @@ export const TikTokExport = memo<TikTokExportProps>(({
                 onChange={handleDirectVideoChange}
                 className="sr-only"
               />
-              <button type="button" onClick={() => directVideoInputRef.current?.click()} className="btn morf-button btn--block btn--outline">
+              <button
+                type="button"
+                onClick={() => directVideoInputRef.current?.click()}
+                className="btn morf-button btn--block btn--outline"
+              >
                 <TikTokIcon size={16} className="tiktok-btn-icon" />
                 <span>Selecionar vídeo para publicar diretamente</span>
               </button>
               <p className="tiktok-video-hint">MP4 · MOV · WEBM · MKV · AVI · até 500 MB</p>
-            </label>
+            </div>
             {directVideoFile && (
               <div className="tiktok-video-selected">
                 <span className="tiktok-video-name">{directVideoFile.file.name}</span>
                 <span className="tiktok-video-size">{fmtSize(directVideoFile.file.size)}</span>
-                <button type="button" onClick={handleRemoveDirectVideo} className="btn morf-button btn--mini btn--danger">
+                <button
+                  type="button"
+                  onClick={handleRemoveDirectVideo}
+                  className="btn morf-button btn--mini btn--danger"
+                  aria-label="Remover vídeo selecionado"
+                >
                   ✕
                 </button>
               </div>
@@ -241,6 +278,7 @@ export const TikTokExport = memo<TikTokExportProps>(({
               Vídeo da exportação: <strong>{selectedVideo.name}</strong>
             </div>
           )}
+
           <div className="tiktok-export-actions">
             {directVideoFile ? (
               <>
@@ -286,6 +324,7 @@ export const TikTokExport = memo<TikTokExportProps>(({
               </>
             )}
           </div>
+
           {publishState.active && (
             <div className="export-progress tiktok-export-progress">
               <div className="export-progress-phase">{publishState.phase}</div>

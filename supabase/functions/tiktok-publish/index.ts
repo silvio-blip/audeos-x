@@ -107,11 +107,41 @@ async function getValidAccessToken(supabaseAdmin: any, userId: string): Promise<
   return refreshed?.access_token || null;
 }
 
+function computeChunkPlan(videoSize: number): { chunkSize: number; totalChunkCount: number } {
+  const MIN_CHUNK = 5 * 1024 * 1024;   // 5 MB
+  const MAX_CHUNK = 64 * 1024 * 1024;  // 64 MB
+  const MAX_FINAL = 128 * 1024 * 1024; // 128 MB
+
+  // Vídeos até 64 MB (incluindo < 5 MB) devem ser enviados em 1 único chunk
+  if (videoSize <= MAX_CHUNK) {
+    return { chunkSize: videoSize, totalChunkCount: 1 };
+  }
+
+  let chunkSize = 10 * 1024 * 1024; // 10 MB padrão
+  let totalChunkCount = Math.floor(videoSize / chunkSize);
+
+  // Garante que o último chunk (absorvendo o resto) nunca ultrapasse 128 MB
+  while (
+    chunkSize < MAX_CHUNK &&
+    videoSize - (totalChunkCount - 1) * chunkSize > MAX_FINAL
+  ) {
+    chunkSize = Math.min(MAX_CHUNK, Math.max(MIN_CHUNK, chunkSize * 2));
+    totalChunkCount = Math.floor(videoSize / chunkSize);
+  }
+
+  return { chunkSize, totalChunkCount: Math.max(1, totalChunkCount) };
+}
+
 async function getPrivacyLevel(accessToken: string, mode: string): Promise<string> {
   if (mode !== "direct") return "SELF_ONLY";
   try {
-    const res = await fetch("https://open.tiktokapis.com/v2/post/publish/creator/info/", {
-      headers: { Authorization: `Bearer ${accessToken}` },
+    const res = await fetch("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: "{}",
     });
     const data = await res.json();
     const options: string[] = data?.data?.privacy_level_options || [];
@@ -132,13 +162,21 @@ function jsonError(message: string, status: number, details?: any): Response {
 }
 
 async function initTikTokPublish(
-  supabaseAdmin: any,
   accessToken: string,
   publishMode: "draft" | "direct",
   videoFile: File | null,
   videoUrl: string | undefined,
   title: string,
-): Promise<{ publish_id: string; upload_url?: string; privacyUsed: string; triedDirect: boolean }> {
+): Promise<{
+  publish_id: string;
+  upload_url?: string;
+  chunkSize: number;
+  totalChunkCount: number;
+  privacyUsed: string;
+  triedDirect: boolean;
+  _error?: string;
+  _details?: any;
+}> {
   const privacyLevel = await getPrivacyLevel(accessToken, publishMode);
 
   const initEndpoint =
@@ -146,21 +184,39 @@ async function initTikTokPublish(
       ? "https://open.tiktokapis.com/v2/post/publish/video/init/"
       : "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/";
 
-  const initPayload: any = {
-    source_info: {
-      source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
-      ...(videoFile ? { video_size: videoFile.size } : {}),
-      ...(videoUrl ? { video_url: videoUrl } : {}),
-    },
-    post_info: {
-      title,
-      privacy_level: privacyLevel,
-      disable_duet: false,
-      disable_stitch: false,
-      disable_comment: false,
-      video_cover_timestamp_ms: 1000,
-    },
-  };
+  const chunkPlan = videoFile
+    ? computeChunkPlan(videoFile.size)
+    : { chunkSize: 0, totalChunkCount: 0 };
+
+  const sourceInfo: Record<string, unknown> = videoUrl
+    ? {
+        source: "PULL_FROM_URL",
+        video_url: videoUrl,
+      }
+    : {
+        source: "FILE_UPLOAD",
+        video_size: videoFile!.size,
+        chunk_size: chunkPlan.chunkSize,
+        total_chunk_count: chunkPlan.totalChunkCount,
+      };
+
+  // inbox/video/init aceita apenas source_info; video/init aceita post_info + source_info
+  const initPayload: Record<string, any> =
+    publishMode === "direct"
+      ? {
+          post_info: {
+            title,
+            privacy_level: privacyLevel,
+            disable_duet: false,
+            disable_stitch: false,
+            disable_comment: false,
+            video_cover_timestamp_ms: 1000,
+          },
+          source_info: sourceInfo,
+        }
+      : {
+          source_info: sourceInfo,
+        };
 
   console.log("[tiktok-publish] Chamando init endpoint:", initEndpoint, "payload:", JSON.stringify(initPayload));
 
@@ -168,7 +224,7 @@ async function initTikTokPublish(
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
+      "Content-Type": "application/json; charset=UTF-8",
     },
     body: JSON.stringify(initPayload),
   });
@@ -192,7 +248,7 @@ async function initTikTokPublish(
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
+        "Content-Type": "application/json; charset=UTF-8",
       },
       body: JSON.stringify(initPayload),
     });
@@ -204,6 +260,8 @@ async function initTikTokPublish(
       return {
         publish_id: initData2.data.publish_id,
         upload_url: initData2.data.upload_url,
+        chunkSize: chunkPlan.chunkSize,
+        totalChunkCount: chunkPlan.totalChunkCount,
         privacyUsed: "SELF_ONLY (fallback)",
         triedDirect: true,
       };
@@ -212,6 +270,8 @@ async function initTikTokPublish(
     const err2 = extractTikTokError(initData2);
     return {
       publish_id: "",
+      chunkSize: chunkPlan.chunkSize,
+      totalChunkCount: chunkPlan.totalChunkCount,
       privacyUsed: privacyLevel,
       triedDirect: true,
       _error: err2.message || "Falha ao iniciar publicação (direto e fallback falharam)",
@@ -222,6 +282,8 @@ async function initTikTokPublish(
   if ((initData.error?.code && initData.error.code !== "ok") || !initData.data?.publish_id) {
     return {
       publish_id: "",
+      chunkSize: chunkPlan.chunkSize,
+      totalChunkCount: chunkPlan.totalChunkCount,
       privacyUsed: privacyLevel,
       triedDirect: false,
       _error: tikTokErr.message || "Falha ao iniciar publicação no TikTok",
@@ -232,6 +294,8 @@ async function initTikTokPublish(
   return {
     publish_id: initData.data.publish_id,
     upload_url: initData.data.upload_url,
+    chunkSize: chunkPlan.chunkSize,
+    totalChunkCount: chunkPlan.totalChunkCount,
     privacyUsed: privacyLevel,
     triedDirect: false,
   };
@@ -322,10 +386,11 @@ serve(async (req) => {
       return jsonError("Token do TikTok não disponível. Faça login novamente.", 401);
     }
 
+    const mode: "draft" | "direct" = publishMode === "direct" ? "direct" : "draft";
+
     const result = await initTikTokPublish(
-      supabaseAdmin,
       accessToken,
-      publishMode,
+      mode,
       videoFile,
       videoUrl || undefined,
       title,
@@ -335,27 +400,40 @@ serve(async (req) => {
       return jsonError(result._error, 400, { details: result._details, triedDirect: result.triedDirect, privacyUsed: result.privacyUsed });
     }
 
-    const { publish_id, upload_url } = result;
+    const { publish_id, upload_url, chunkSize, totalChunkCount } = result;
 
-    // FILE_UPLOAD: envia o binário completo para o upload_url do TikTok
-    if (videoFile && upload_url) {
+    // FILE_UPLOAD: envia o binário em chunks para o upload_url do TikTok
+    if (videoFile) {
+      if (!upload_url) {
+        return jsonError("TikTok não retornou upload_url para envio do vídeo.", 502, { publish_id });
+      }
       const fileBuffer = new Uint8Array(await videoFile.arrayBuffer());
-      console.log("[tiktok-publish] Enviando vídeo para upload_url, tamanho:", fileBuffer.byteLength);
+      const totalBytes = fileBuffer.byteLength;
+      const chunks = Math.max(1, totalChunkCount);
+      const mimeType = videoFile.type && videoFile.type.startsWith("video/") ? videoFile.type : "video/mp4";
 
-      const uploadRes = await fetch(upload_url, {
-        method: "PUT",
-        headers: {
-          "Content-Type": videoFile.type || "video/mp4",
-          "Content-Length": String(fileBuffer.byteLength),
-          "Content-Range": `bytes 0-${fileBuffer.byteLength - 1}/${fileBuffer.byteLength}`,
-        },
-        body: fileBuffer,
-      });
+      console.log("[tiktok-publish] Enviando vídeo para upload_url, tamanho:", totalBytes, "chunks:", chunks);
 
-      if (!uploadRes.ok) {
-        const errText = await uploadRes.text().catch(() => "");
-        console.error("[tiktok-publish] Erro ao enviar upload:", errText);
-        return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
+      for (let i = 0; i < chunks; i++) {
+        const start = i * chunkSize;
+        const end = i === chunks - 1 ? totalBytes : Math.min(totalBytes, (i + 1) * chunkSize);
+        const chunkBytes = fileBuffer.subarray(start, end);
+
+        const uploadRes = await fetch(upload_url, {
+          method: "PUT",
+          headers: {
+            "Content-Type": mimeType,
+            "Content-Length": String(chunkBytes.byteLength),
+            "Content-Range": `bytes ${start}-${end - 1}/${totalBytes}`,
+          },
+          body: chunkBytes,
+        });
+
+        if (!uploadRes.ok) {
+          const errText = await uploadRes.text().catch(() => "");
+          console.error(`[tiktok-publish] Erro ao enviar chunk ${i + 1}/${chunks}:`, uploadRes.status, errText);
+          return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
+        }
       }
     }
 

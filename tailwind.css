@@ -869,6 +869,27 @@ html,body,#app{background:linear-gradient(145deg,#F0F3F7,#E4EBF3);color:var(--mo
 }
 .tiktok-btn-icon{flex-shrink:0;color:#16233B}
 .tiktok-btn-icon--light{color:#FFFFFF}
+.btn--outline{
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  border:1.5px dashed rgba(37,99,235,.45);
+  background:var(--morf-surface);color:#1E2A3D;font-weight:700;
+}
+.btn--outline:hover{border-color:#2563EB;color:#1D4ED8}
+.tiktok-direct-upload{display:flex;flex-direction:column;gap:8px}
+.tiktok-video-drop{display:flex;flex-direction:column;gap:6px}
+.tiktok-video-hint{
+  margin:0;text-align:center;font:500 11px Karla,sans-serif !important;
+  color:var(--morf-muted) !important;
+}
+.tiktok-video-selected{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:14px;
+  background:var(--morf-well);box-shadow:var(--morf-inset-sm);
+}
+.tiktok-video-name{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:700 12px Karla,sans-serif;color:#1E2A3D;
+}
+.tiktok-video-size{flex-shrink:0;font:600 11px Karla,sans-serif;color:var(--morf-muted)}
 .tiktok-export-progress{margin:2px 0 0}
 .tiktok-export-success{
   display:flex;align-items:center;gap:7px;margin:2px 0 0 !important;
