@@ -149,8 +149,8 @@ async function initTikTokPublish(
   const initPayload: any = {
     source_info: {
       source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
-      video_size: videoFile ? videoFile.size : undefined,
-      video_url: videoUrl || undefined,
+      ...(videoFile ? { video_size: videoFile.size } : {}),
+      ...(videoUrl ? { video_url: videoUrl } : {}),
     },
     post_info: {
       title,
@@ -304,6 +304,14 @@ serve(async (req) => {
     if (videoFile && videoFile.size > MAX_VIDEO_BYTES) {
       return jsonError(
         `Vídeo muito grande (${(videoFile.size / 1024 / 1024).toFixed(1)} MB). Máximo 500 MB.`,
+        400,
+      );
+    }
+
+    // Validação obrigatória: precisa de arquivo de vídeo OU URL de vídeo
+    if (!videoFile && !videoUrl) {
+      return jsonError(
+        "Nenhum vídeo fornecido. Selecione um arquivo de vídeo ou informe uma URL.",
         400,
       );
     }
