@@ -677,7 +677,9 @@ export const Inicio = (): JSX.Element => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok || (data.error && !data.publish_id)) {
           const detailMsg = data.details?.error?.message || data.details?.message || "";
-          const errMsg = detailMsg ? `${data.error || "Erro TikTok"}: ${detailMsg}` : data.error || `Erro ${res.status} ao publicar no TikTok`;
+          const privacyHint = data.privacy_used ? ` (privacidade: ${data.privacy_used})` : "";
+          const triedDirectHint = data.triedDirect ? " [tentou modo direto, caiu para rascunho]" : "";
+          const errMsg = detailMsg ? `${data.error || "Erro TikTok"}: ${detailMsg}${privacyHint}${triedDirectHint}` : data.error || `Erro ${res.status} ao publicar no TikTok`;
           if (res.status === 401 || /token/i.test(errMsg)) {
             setTiktokConnected(false);
             return {

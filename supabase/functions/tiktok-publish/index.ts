@@ -16,6 +16,8 @@ const TIKTOK_CLIENT_SECRET = Deno.env.get("TIKTOK_CLIENT_SECRET");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SVR_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SVR_ROLE_KEY");
 
+const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
+
 function parseBody(text: string): Record<string, string> {
   const params: Record<string, string> = {};
   for (const pair of text.split("&")) {
@@ -23,6 +25,23 @@ function parseBody(text: string): Record<string, string> {
     if (k) params[decodeURIComponent(k)] = decodeURIComponent(v || "");
   }
   return params;
+}
+
+function extractTikTokError(data: any): { code?: string; message?: string } {
+  if (!data) return {};
+  // TikTok API v2 pode devolver erro em várias formas
+  if (data.error && typeof data.error === "object") {
+    return {
+      code: data.error.code,
+      message: data.error.message || data.error.description || data.error,
+    };
+  }
+  if (data.error && typeof data.error === "string") {
+    return { message: data.error };
+  }
+  if (data.message) return { message: data.message };
+  if (data.error_message) return { message: data.error_message };
+  return {};
 }
 
 async function refreshTikTokToken(supabaseAdmin: any, userId: string): Promise<{ access_token: string; refresh_token?: string; expires_at?: number } | null> {
@@ -46,6 +65,8 @@ async function refreshTikTokToken(supabaseAdmin: any, userId: string): Promise<{
   });
 
   const refreshData = await refreshRes.json();
+  console.log("[tiktok-publish] Refresh token resposta:", refreshData);
+
   if (!refreshData.access_token) return null;
 
   const expiresAt = refreshData.expires_in
@@ -94,6 +115,7 @@ async function getPrivacyLevel(accessToken: string, mode: string): Promise<strin
     });
     const data = await res.json();
     const options: string[] = data?.data?.privacy_level_options || [];
+    console.log("[tiktok-publish] privacy_level_options:", options);
     if (options.includes("PUBLIC_TO_EVERYONE")) return "PUBLIC_TO_EVERYONE";
     if (options.length > 0) return options[0];
   } catch (err) {
@@ -107,6 +129,112 @@ function jsonError(message: string, status: number, details?: any): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+async function initTikTokPublish(
+  supabaseAdmin: any,
+  accessToken: string,
+  publishMode: "draft" | "direct",
+  videoFile: File | null,
+  videoUrl: string | undefined,
+  title: string,
+): Promise<{ publish_id: string; upload_url?: string; privacyUsed: string; triedDirect: boolean }> {
+  const privacyLevel = await getPrivacyLevel(accessToken, publishMode);
+
+  const initEndpoint =
+    publishMode === "direct"
+      ? "https://open.tiktokapis.com/v2/post/publish/video/init/"
+      : "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/";
+
+  const initPayload: any = {
+    source_info: {
+      source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
+      video_size: videoFile ? videoFile.size : undefined,
+      video_url: videoUrl || undefined,
+    },
+    post_info: {
+      title,
+      privacy_level: privacyLevel,
+      disable_duet: false,
+      disable_stitch: false,
+      disable_comment: false,
+      video_cover_timestamp_ms: 1000,
+    },
+  };
+
+  console.log("[tiktok-publish] Chamando init endpoint:", initEndpoint, "payload:", JSON.stringify(initPayload));
+
+  const initRes = await fetch(initEndpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(initPayload),
+  });
+
+  const initData = await initRes.json();
+  console.log("[tiktok-publish] Resposta do init:", JSON.stringify(initData));
+
+  const tikTokErr = extractTikTokError(initData);
+
+  // Se modo direct falhar por privacidade, tenta SELF_ONLY como fallback
+  if (
+    publishMode === "direct" &&
+    privacyLevel !== "SELF_ONLY" &&
+    (tikTokErr.code || tikTokErr.message) &&
+    !initData.data?.publish_id
+  ) {
+    console.log("[tiktok-publish] Modo direto falhou, tentando fallback SELF_ONLY...");
+    initPayload.post_info.privacy_level = "SELF_ONLY";
+
+    const initRes2 = await fetch(initEndpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(initPayload),
+    });
+
+    const initData2 = await initRes2.json();
+    console.log("[tiktok-publish] Resposta do init (fallback SELF_ONLY):", JSON.stringify(initData2));
+
+    if (initData2.data?.publish_id) {
+      return {
+        publish_id: initData2.data.publish_id,
+        upload_url: initData2.data.upload_url,
+        privacyUsed: "SELF_ONLY (fallback)",
+        triedDirect: true,
+      };
+    }
+
+    const err2 = extractTikTokError(initData2);
+    return {
+      publish_id: "",
+      privacyUsed: privacyLevel,
+      triedDirect: true,
+      _error: err2.message || "Falha ao iniciar publicação (direto e fallback falharam)",
+      _details: initData2,
+    };
+  }
+
+  if ((initData.error?.code && initData.error.code !== "ok") || !initData.data?.publish_id) {
+    return {
+      publish_id: "",
+      privacyUsed: privacyLevel,
+      triedDirect: false,
+      _error: tikTokErr.message || "Falha ao iniciar publicação no TikTok",
+      _details: initData,
+    };
+  }
+
+  return {
+    publish_id: initData.data.publish_id,
+    upload_url: initData.data.upload_url,
+    privacyUsed: privacyLevel,
+    triedDirect: false,
+  };
 }
 
 serve(async (req) => {
@@ -173,65 +301,39 @@ serve(async (req) => {
       return jsonError("Falha ao processar os dados do vídeo", 400);
     }
 
+    if (videoFile && videoFile.size > MAX_VIDEO_BYTES) {
+      return jsonError(
+        `Vídeo muito grande (${(videoFile.size / 1024 / 1024).toFixed(1)} MB). Máximo 500 MB.`,
+        400,
+      );
+    }
+
     const accessToken = await getValidAccessToken(supabaseAdmin, userId);
     if (!accessToken) {
       console.error("[tiktok-publish] Nenhum token TikTok válido para user", userId);
       return jsonError("Token do TikTok não disponível. Faça login novamente.", 401);
     }
 
-    const initEndpoint =
-      publishMode === "direct"
-        ? "https://open.tiktokapis.com/v2/post/publish/video/init/"
-        : "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/";
+    const result = await initTikTokPublish(
+      supabaseAdmin,
+      accessToken,
+      publishMode,
+      videoFile,
+      videoUrl || undefined,
+      title,
+    );
 
-    const privacyLevel = await getPrivacyLevel(accessToken, publishMode);
-
-    // Não envia chunk_size nem total_chunk_count no init: o TikTok rejeita
-    // "total chunk count is invalid" para uploads únicos e para muitos casos
-    // da API v2. O upload do binário é feito depois direto no upload_url.
-    const initPayload: any = {
-      source_info: {
-        source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
-        video_size: videoFile ? videoFile.size : undefined,
-        video_url: videoUrl || undefined,
-      },
-      post_info: {
-        title,
-        privacy_level: privacyLevel,
-        disable_duet: false,
-        disable_stitch: false,
-        disable_comment: false,
-        video_cover_timestamp_ms: 1000,
-      },
-    };
-
-    console.log("[tiktok-publish] Chamando init endpoint:", initEndpoint);
-
-    const initRes = await fetch(initEndpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(initPayload),
-    });
-
-    const initData = await initRes.json();
-    console.log("[tiktok-publish] Resposta do init:", initData);
-
-    if ((initData.error?.code && initData.error.code !== "ok") || !initData.data?.publish_id) {
-      return jsonError(
-        initData.error?.message || "Falha ao iniciar publicação no TikTok",
-        400,
-        initData
-      );
+    if (result._error) {
+      return jsonError(result._error, 400, { details: result._details, triedDirect: result.triedDirect, privacyUsed: result.privacyUsed });
     }
 
-    const { publish_id, upload_url } = initData.data;
+    const { publish_id, upload_url } = result;
 
     // FILE_UPLOAD: envia o binário completo para o upload_url do TikTok
     if (videoFile && upload_url) {
       const fileBuffer = new Uint8Array(await videoFile.arrayBuffer());
+      console.log("[tiktok-publish] Enviando vídeo para upload_url, tamanho:", fileBuffer.byteLength);
+
       const uploadRes = await fetch(upload_url, {
         method: "PUT",
         headers: {
@@ -241,6 +343,7 @@ serve(async (req) => {
         },
         body: fileBuffer,
       });
+
       if (!uploadRes.ok) {
         const errText = await uploadRes.text().catch(() => "");
         console.error("[tiktok-publish] Erro ao enviar upload:", errText);
@@ -252,6 +355,7 @@ serve(async (req) => {
       publish_id,
       mode: publishMode,
       status: "processing",
+      privacy_used: result.privacyUsed,
     }), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
