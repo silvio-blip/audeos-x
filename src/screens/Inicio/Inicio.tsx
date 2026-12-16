@@ -652,35 +652,50 @@ export const Inicio = (): JSX.Element => {
   const publishBlobToTikTok = useCallback(
     async (mode: "draft" | "direct", videoBlob: Blob): Promise<{ publishId?: string; error?: string }> => {
       if (!user) return { error: "Faça login com TikTok primeiro." };
+      if (!videoBlob || videoBlob.size === 0) return { error: "O vídeo selecionado está vazio." };
+
       const { data: { session } } = await clientSupabase.auth.getSession();
       const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || "";
       const bearer = session?.access_token || anonKey;
+      const endpoint = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-publish";
+
+      const baseHeaders: Record<string, string> = {};
+      if (bearer) baseHeaders.Authorization = `Bearer ${bearer}`;
+      if (anonKey) baseHeaders.apikey = anonKey;
+
+      const parseErrMessage = (status: number, data: any): string => {
+        const detailMsg = data?.details?.error?.message || data?.details?.message || "";
+        const privacyHint = data?.privacy_used ? ` (privacidade: ${data.privacy_used})` : "";
+        const triedDirectHint = data?.triedDirect ? " [tentou modo direto, caiu para rascunho]" : "";
+        return detailMsg
+          ? `${data?.error || "Erro TikTok"}: ${detailMsg}${privacyHint}${triedDirectHint}`
+          : data?.error || `Erro ${status} ao publicar no TikTok`;
+      };
 
       try {
-        const ext = videoBlob.type.includes("webm") ? "webm" : "mp4";
-        const formData = new FormData();
-        formData.append("user_id", user.id);
-        formData.append("publish_mode", mode);
-        formData.append("title", `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`);
-        formData.append("video", videoBlob, `audeo-x.${ext}`);
+        const mimeType = videoBlob.type && videoBlob.type.startsWith("video/") ? videoBlob.type : "video/mp4";
 
-        const headers: Record<string, string> = {};
-        if (bearer) headers.Authorization = `Bearer ${bearer}`;
-        if (anonKey) headers.apikey = anonKey;
-
-        const res = await fetch("https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-publish", {
+        // Passo 1: init leve (apenas JSON) para obter publish_id, upload_url e plano de chunks
+        const initRes = await fetch(endpoint, {
           method: "POST",
-          headers,
-          body: formData,
+          headers: {
+            ...baseHeaders,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "init",
+            user_id: user.id,
+            publish_mode: mode,
+            title: `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`,
+            video_size: videoBlob.size,
+            mime_type: mimeType,
+          }),
         });
 
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || (data.error && !data.publish_id)) {
-          const detailMsg = data.details?.error?.message || data.details?.message || "";
-          const privacyHint = data.privacy_used ? ` (privacidade: ${data.privacy_used})` : "";
-          const triedDirectHint = data.triedDirect ? " [tentou modo direto, caiu para rascunho]" : "";
-          const errMsg = detailMsg ? `${data.error || "Erro TikTok"}: ${detailMsg}${privacyHint}${triedDirectHint}` : data.error || `Erro ${res.status} ao publicar no TikTok`;
-          if (res.status === 401 || /token/i.test(errMsg)) {
+        const initData = await initRes.json().catch(() => ({}));
+        if (!initRes.ok || (initData.error && !initData.publish_id)) {
+          const errMsg = parseErrMessage(initRes.status, initData);
+          if (initRes.status === 401 || /token/i.test(errMsg)) {
             setTiktokConnected(false);
             return {
               error: 'Token do TikTok em falta ou expirado. Toca em "Reconectar TikTok" no topo e entra de novo.',
@@ -688,8 +703,42 @@ export const Inicio = (): JSX.Element => {
           }
           return { error: errMsg };
         }
+
+        // Passo 2: envia os chunks em stream binário puro (sem FormData / sem duplicar RAM)
+        const uploadUrl = initData.upload_url as string | undefined;
+        const totalBytes = videoBlob.size;
+        const chunkSize = Number(initData.chunk_size) || totalBytes;
+        const totalChunks = Math.max(1, Number(initData.total_chunk_count) || 1);
+
+        if (uploadUrl) {
+          for (let i = 0; i < totalChunks; i++) {
+            const start = i * chunkSize;
+            const end = i === totalChunks - 1 ? totalBytes : Math.min(totalBytes, (i + 1) * chunkSize);
+            const chunk = videoBlob.slice(start, end);
+
+            const chunkRes = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                ...baseHeaders,
+                "Content-Type": "application/octet-stream",
+                "x-tiktok-action": "upload",
+                "x-upload-url": uploadUrl,
+                "x-content-range": `bytes ${start}-${end - 1}/${totalBytes}`,
+                "x-content-length": String(chunk.size),
+                "x-video-type": mimeType,
+              },
+              body: chunk,
+            });
+
+            const chunkData = await chunkRes.json().catch(() => ({}));
+            if (!chunkRes.ok || chunkData.error) {
+              return { error: parseErrMessage(chunkRes.status, chunkData) };
+            }
+          }
+        }
+
         setTiktokConnected(true);
-        return { publishId: data.publish_id };
+        return { publishId: initData.publish_id };
       } catch (err: unknown) {
         return { error: err instanceof Error ? err.message : "Erro ao publicar no TikTok." };
       }
