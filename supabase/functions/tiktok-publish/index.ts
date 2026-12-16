@@ -186,18 +186,13 @@ serve(async (req) => {
 
     const privacyLevel = await getPrivacyLevel(accessToken, publishMode);
 
-    // Quando o vídeo cabe em um único chunk (<= 10 MB), não envia
-    // chunk_size nem total_chunk_count: o TikTok rejeita "total_chunk_count is invalid"
-    // para uploads únicos em algumas versões da API v2.
-    const isSingleChunk = videoFile && videoFile.size <= 10 * 1024 * 1024;
-    const CHUNK_SIZE = videoFile && !isSingleChunk ? Math.min(10 * 1024 * 1024, videoFile.size) : undefined;
-    const totalChunkCount = videoFile && !isSingleChunk ? Math.ceil(videoFile.size / CHUNK_SIZE!) : undefined;
-
+    // Não envia chunk_size nem total_chunk_count no init: o TikTok rejeita
+    // "total chunk count is invalid" para uploads únicos e para muitos casos
+    // da API v2. O upload do binário é feito depois direto no upload_url.
     const initPayload: any = {
       source_info: {
         source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
         video_size: videoFile ? videoFile.size : undefined,
-        ...(isSingleChunk ? {} : { chunk_size: CHUNK_SIZE, total_chunk_count: totalChunkCount }),
         video_url: videoUrl || undefined,
       },
       post_info: {
@@ -234,46 +229,22 @@ serve(async (req) => {
 
     const { publish_id, upload_url } = initData.data;
 
-    // FILE_UPLOAD: envia o binário para o TikTok
+    // FILE_UPLOAD: envia o binário completo para o upload_url do TikTok
     if (videoFile && upload_url) {
       const fileBuffer = new Uint8Array(await videoFile.arrayBuffer());
-
-      if (isSingleChunk) {
-        // Upload único: envia o arquivo completo de uma vez
-        const uploadRes = await fetch(upload_url, {
-          method: "PUT",
-          headers: {
-            "Content-Type": videoFile.type || "video/mp4",
-            "Content-Length": String(fileBuffer.byteLength),
-            "Content-Range": `bytes 0-${fileBuffer.byteLength - 1}/${fileBuffer.byteLength}`,
-          },
-          body: fileBuffer,
-        });
-        if (!uploadRes.ok) {
-          const errText = await uploadRes.text().catch(() => "");
-          console.error("[tiktok-publish] Erro ao enviar upload único:", errText);
-          return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
-        }
-      } else {
-        // Upload em chunks sequenciais (arquivos > 10 MB)
-        for (let offset = 0; offset < fileBuffer.byteLength; offset += CHUNK_SIZE!) {
-          const end = Math.min(offset + CHUNK_SIZE!, fileBuffer.byteLength);
-          const chunk = fileBuffer.slice(offset, end);
-          const uploadRes = await fetch(upload_url, {
-            method: "PUT",
-            headers: {
-              "Content-Type": videoFile.type || "video/mp4",
-              "Content-Length": String(chunk.byteLength),
-              "Content-Range": `bytes ${offset}-${end - 1}/${fileBuffer.byteLength}`,
-            },
-            body: chunk,
-          });
-          if (!uploadRes.ok) {
-            const errText = await uploadRes.text().catch(() => "");
-            console.error("[tiktok-publish] Erro ao enviar chunk:", errText);
-            return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
-          }
-        }
+      const uploadRes = await fetch(upload_url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": videoFile.type || "video/mp4",
+          "Content-Length": String(fileBuffer.byteLength),
+          "Content-Range": `bytes 0-${fileBuffer.byteLength - 1}/${fileBuffer.byteLength}`,
+        },
+        body: fileBuffer,
+      });
+      if (!uploadRes.ok) {
+        const errText = await uploadRes.text().catch(() => "");
+        console.error("[tiktok-publish] Erro ao enviar upload:", errText);
+        return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
       }
     }
 

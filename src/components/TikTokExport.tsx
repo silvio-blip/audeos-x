@@ -232,51 +232,58 @@ export const TikTokExport = memo<TikTokExportProps>(({
             )}
           </div>
 
-          {selectedVideo && (
+          {directVideoFile ? (
             <div className="tiktok-export-target">
-              Vídeo selecionado (exportação): <strong>{selectedVideo.name}</strong>
+              Vídeo para publicar: <strong>{directVideoFile.file.name}</strong>
+            </div>
+          ) : selectedVideo && (
+            <div className="tiktok-export-target">
+              Vídeo da exportação: <strong>{selectedVideo.name}</strong>
             </div>
           )}
           <div className="tiktok-export-actions">
-            <button
-              type="button"
-              disabled={publishState.active}
-              onClick={() => void handleTikTokPublish("draft")}
-              className="btn morf-button btn--block tiktok-btn"
-            >
-              <TikTokIcon size={18} className="tiktok-btn-icon" />
-              <span>{publishState.active ? "Enviando…" : "Enviar como Rascunho (Inbox)"}</span>
-            </button>
-            <button
-              type="button"
-              disabled={publishState.active}
-              onClick={() => void handleTikTokPublish("direct")}
-              className="btn morf-button btn--block btn--hero tiktok-btn"
-            >
-              <TikTokIcon size={18} className="tiktok-btn-icon tiktok-btn-icon--light" />
-              <span>{publishState.active ? "Publicando…" : "Publicar Diretamente"}</span>
-            </button>
-            {directVideoFile && (
-              <button
-                type="button"
-                disabled={publishState.active}
-                onClick={() => void handlePublishDirectVideo("draft")}
-                className="btn morf-button btn--block tiktok-btn"
-              >
-                <TikTokIcon size={18} className="tiktok-btn-icon" />
-                <span>{publishState.active ? "Enviando…" : "Enviar Vídeo como Rascunho"}</span>
-              </button>
-            )}
-            {directVideoFile && (
-              <button
-                type="button"
-                disabled={publishState.active}
-                onClick={() => void handlePublishDirectVideo("direct")}
-                className="btn morf-button btn--block btn--hero tiktok-btn"
-              >
-                <TikTokIcon size={18} className="tiktok-btn-icon tiktok-btn-icon--light" />
-                <span>{publishState.active ? "Publicando…" : "Publicar Vídeo Diretamente"}</span>
-              </button>
+            {directVideoFile ? (
+              <>
+                <button
+                  type="button"
+                  disabled={publishState.active}
+                  onClick={() => void handlePublishDirectVideo("draft")}
+                  className="btn morf-button btn--block tiktok-btn"
+                >
+                  <TikTokIcon size={18} className="tiktok-btn-icon" />
+                  <span>{publishState.active ? "Enviando…" : "Enviar Vídeo como Rascunho"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={publishState.active}
+                  onClick={() => void handlePublishDirectVideo("direct")}
+                  className="btn morf-button btn--block btn--hero tiktok-btn"
+                >
+                  <TikTokIcon size={18} className="tiktok-btn-icon tiktok-btn-icon--light" />
+                  <span>{publishState.active ? "Publicando…" : "Publicar Vídeo Diretamente"}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={publishState.active || !selectedVideo}
+                  onClick={() => void handleTikTokPublish("draft")}
+                  className="btn morf-button btn--block tiktok-btn"
+                >
+                  <TikTokIcon size={18} className="tiktok-btn-icon" />
+                  <span>{publishState.active ? "Enviando…" : "Enviar como Rascunho (Inbox)"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={publishState.active || !selectedVideo}
+                  onClick={() => void handleTikTokPublish("direct")}
+                  className="btn morf-button btn--block btn--hero tiktok-btn"
+                >
+                  <TikTokIcon size={18} className="tiktok-btn-icon tiktok-btn-icon--light" />
+                  <span>{publishState.active ? "Publicando…" : "Publicar Diretamente"}</span>
+                </button>
+              </>
             )}
           </div>
           {publishState.active && (
