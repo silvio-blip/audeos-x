@@ -7,7 +7,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
 };
 
 const TIKTOK_CLIENT_KEY = Deno.env.get("TIKTOK_CLIENT_KEY");
@@ -93,7 +94,6 @@ async function getPrivacyLevel(accessToken: string, mode: string): Promise<strin
     });
     const data = await res.json();
     const options: string[] = data?.data?.privacy_level_options || [];
-    console.log("[tiktok-publish] privacy_level_options:", options);
     if (options.includes("PUBLIC_TO_EVERYONE")) return "PUBLIC_TO_EVERYONE";
     if (options.length > 0) return options[0];
   } catch (err) {
@@ -102,77 +102,81 @@ async function getPrivacyLevel(accessToken: string, mode: string): Promise<strin
   return "SELF_ONLY";
 }
 
+function jsonError(message: string, status: number, details?: any): Response {
+  return new Response(JSON.stringify({ error: message, ...(details ? { details } : {}) }), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
 
   try {
+    console.log("[tiktok-publish] Requisição recebida:", req.method, req.url);
+
     if (!TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !SUPABASE_URL || !SVR_ROLE_KEY) {
-      return new Response(JSON.stringify({ error: "Credenciais do TikTok não configuradas" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      console.error("[tiktok-publish] Credenciais não configuradas");
+      return jsonError("Servidor não configurado", 500);
     }
 
     const supabaseAdmin = createClient(SUPABASE_URL, SVR_ROLE_KEY, {
       auth: { persistSession: false },
     });
 
+    // Verifica o JWT do utilizador
+    const bearerToken = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!bearerToken) {
+      console.error("[tiktok-publish] Sem header Authorization");
+      return jsonError("Sessão em falta. Entra com o TikTok novamente.", 401);
+    }
+
+    const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(bearerToken);
+    if (authErr || !authData?.user) {
+      console.error("[tiktok-publish] JWT inválido:", authErr?.message);
+      return jsonError("Sessão inválida. Entra com o TikTok novamente.", 401);
+    }
+
+    const sessionUserId = authData.user.id;
+
     // Aceita multipart/form-data (com arquivo) ou x-www-form-urlencoded (com video_url)
     const contentType = req.headers.get("content-type") || "";
-    let userId = "";
+    let userId = sessionUserId;
     let videoUrl = "";
     let publishMode = "draft";
     let title = "Àudeo X";
     let videoFile: File | null = null;
 
-    if (contentType.includes("multipart/form-data")) {
-      const form = await req.formData();
-      userId = String(form.get("user_id") || "");
-      publishMode = String(form.get("publish_mode") || "draft");
-      title = String(form.get("title") || "Àudeo X");
-      const fileEntry = form.get("video");
-      if (fileEntry instanceof File && fileEntry.size > 0) videoFile = fileEntry;
-    } else {
-      const bodyText = await req.text();
-      const body = parseBody(bodyText);
-      userId = body.user_id || "";
-      videoUrl = body.video_url || "";
-      publishMode = body.publish_mode || "draft";
-      title = body.title || "Àudeo X";
-    }
-
-    // Verifica o JWT do utilizador (o frontend envia a sessão do Supabase)
-    const bearerToken = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-    if (!bearerToken) {
-      return new Response(JSON.stringify({ error: "Sessão em falta. Entra com o TikTok novamente." }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-    const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(bearerToken);
-    if (authErr || !authData?.user) {
-      return new Response(JSON.stringify({ error: "Sessão inválida. Entra com o TikTok novamente." }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    if (!userId) userId = authData.user.id;
-    if (authData.user.id !== userId) {
-      return new Response(JSON.stringify({ error: "user_id não corresponde à sessão" }), {
-        status: 403,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    try {
+      if (contentType.includes("multipart/form-data")) {
+        const form = await req.formData();
+        const bodyUserId = String(form.get("user_id") || "");
+        if (bodyUserId && bodyUserId !== sessionUserId) {
+          return jsonError("user_id não corresponde à sessão", 403);
+        }
+        publishMode = String(form.get("publish_mode") || "draft");
+        title = String(form.get("title") || "Àudeo X");
+        const fileEntry = form.get("video");
+        if (fileEntry instanceof File && fileEntry.size > 0) videoFile = fileEntry;
+      } else {
+        const bodyText = await req.text();
+        const body = parseBody(bodyText);
+        userId = body.user_id || sessionUserId;
+        videoUrl = body.video_url || "";
+        publishMode = body.publish_mode || "draft";
+        title = body.title || "Àudeo X";
+      }
+    } catch (parseErr) {
+      console.error("[tiktok-publish] Erro ao fazer parse do body:", parseErr);
+      return jsonError("Falha ao processar os dados do vídeo", 400);
     }
 
     const accessToken = await getValidAccessToken(supabaseAdmin, userId);
     if (!accessToken) {
-      return new Response(JSON.stringify({ error: "Token do TikTok não disponível. Faça login novamente." }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      console.error("[tiktok-publish] Nenhum token TikTok válido para user", userId);
+      return jsonError("Token do TikTok não disponível. Faça login novamente.", 401);
     }
 
     const initEndpoint =
@@ -182,15 +186,18 @@ serve(async (req) => {
 
     const privacyLevel = await getPrivacyLevel(accessToken, publishMode);
 
-    const CHUNK_SIZE = videoFile ? Math.min(10 * 1024 * 1024, videoFile.size) : undefined;
-    const totalChunkCount = videoFile && CHUNK_SIZE ? Math.ceil(videoFile.size / CHUNK_SIZE) : undefined;
+    // Quando o vídeo cabe em um único chunk (<= 10 MB), não envia
+    // chunk_size nem total_chunk_count: o TikTok rejeita "total_chunk_count is invalid"
+    // para uploads únicos em algumas versões da API v2.
+    const isSingleChunk = videoFile && videoFile.size <= 10 * 1024 * 1024;
+    const CHUNK_SIZE = videoFile && !isSingleChunk ? Math.min(10 * 1024 * 1024, videoFile.size) : undefined;
+    const totalChunkCount = videoFile && !isSingleChunk ? Math.ceil(videoFile.size / CHUNK_SIZE!) : undefined;
 
-    const initPayload = {
+    const initPayload: any = {
       source_info: {
         source: videoUrl ? "PULL_FROM_URL" : "FILE_UPLOAD",
         video_size: videoFile ? videoFile.size : undefined,
-        chunk_size: CHUNK_SIZE,
-        total_chunk_count: totalChunkCount,
+        ...(isSingleChunk ? {} : { chunk_size: CHUNK_SIZE, total_chunk_count: totalChunkCount }),
         video_url: videoUrl || undefined,
       },
       post_info: {
@@ -203,6 +210,8 @@ serve(async (req) => {
       },
     };
 
+    console.log("[tiktok-publish] Chamando init endpoint:", initEndpoint);
+
     const initRes = await fetch(initEndpoint, {
       method: "POST",
       headers: {
@@ -213,43 +222,57 @@ serve(async (req) => {
     });
 
     const initData = await initRes.json();
+    console.log("[tiktok-publish] Resposta do init:", initData);
+
     if ((initData.error?.code && initData.error.code !== "ok") || !initData.data?.publish_id) {
-      return new Response(JSON.stringify({
-        error: initData.error?.message || "Falha ao iniciar publicação no TikTok",
-        details: initData,
-      }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return jsonError(
+        initData.error?.message || "Falha ao iniciar publicação no TikTok",
+        400,
+        initData
+      );
     }
 
     const { publish_id, upload_url } = initData.data;
 
-    // FILE_UPLOAD: envia o binário em chunks sequenciais para a URL temporária do TikTok
-    if (videoFile && upload_url && CHUNK_SIZE) {
+    // FILE_UPLOAD: envia o binário para o TikTok
+    if (videoFile && upload_url) {
       const fileBuffer = new Uint8Array(await videoFile.arrayBuffer());
-      for (let offset = 0; offset < fileBuffer.byteLength; offset += CHUNK_SIZE) {
-        const end = Math.min(offset + CHUNK_SIZE, fileBuffer.byteLength);
-        const chunk = fileBuffer.slice(offset, end);
+
+      if (isSingleChunk) {
+        // Upload único: envia o arquivo completo de uma vez
         const uploadRes = await fetch(upload_url, {
           method: "PUT",
           headers: {
             "Content-Type": videoFile.type || "video/mp4",
-            "Content-Length": String(chunk.byteLength),
-            "Content-Range": `bytes ${offset}-${end - 1}/${fileBuffer.byteLength}`,
+            "Content-Length": String(fileBuffer.byteLength),
+            "Content-Range": `bytes 0-${fileBuffer.byteLength - 1}/${fileBuffer.byteLength}`,
           },
-          body: chunk,
+          body: fileBuffer,
         });
         if (!uploadRes.ok) {
           const errText = await uploadRes.text().catch(() => "");
-          return new Response(JSON.stringify({
-            error: "Falha ao enviar o vídeo para o TikTok",
-            details: errText,
-            publish_id,
-          }), {
-            status: 502,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          console.error("[tiktok-publish] Erro ao enviar upload único:", errText);
+          return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
+        }
+      } else {
+        // Upload em chunks sequenciais (arquivos > 10 MB)
+        for (let offset = 0; offset < fileBuffer.byteLength; offset += CHUNK_SIZE!) {
+          const end = Math.min(offset + CHUNK_SIZE!, fileBuffer.byteLength);
+          const chunk = fileBuffer.slice(offset, end);
+          const uploadRes = await fetch(upload_url, {
+            method: "PUT",
+            headers: {
+              "Content-Type": videoFile.type || "video/mp4",
+              "Content-Length": String(chunk.byteLength),
+              "Content-Range": `bytes ${offset}-${end - 1}/${fileBuffer.byteLength}`,
+            },
+            body: chunk,
           });
+          if (!uploadRes.ok) {
+            const errText = await uploadRes.text().catch(() => "");
+            console.error("[tiktok-publish] Erro ao enviar chunk:", errText);
+            return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, publish_id });
+          }
         }
       }
     }
@@ -263,9 +286,7 @@ serve(async (req) => {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    console.error("[tiktok-publish] Erro inesperado:", err);
+    return jsonError(err.message || "Erro interno do servidor", 500);
   }
 });
