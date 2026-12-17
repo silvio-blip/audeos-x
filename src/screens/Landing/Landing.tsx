@@ -112,12 +112,15 @@ export function Landing() {
     if (!root) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
+    const hero = root.querySelector(".lp-hero");
+    if (!hero) return;
+
     let frame = 0;
     let target = 0;
     let current = 0;
 
     const update = () => {
-      current += (target - current) * 0.12;
+      current += (target - current) * 0.08;
       root.style.setProperty("--lp-parallax", current.toFixed(4));
 
       if (Math.abs(target - current) > 0.0005) {
@@ -128,8 +131,17 @@ export function Landing() {
     };
 
     const syncTarget = () => {
-      const max = root.scrollHeight - root.clientHeight;
-      target = max > 0 ? Math.min(root.scrollTop / max, 1) : 0;
+      const heroRect = hero.getBoundingClientRect();
+      const viewportHeight = window.innerHeight;
+      // Parallax activates when hero starts leaving viewport
+      if (heroRect.bottom <= viewportHeight && heroRect.top < 0) {
+        const progress = Math.min(Math.abs(heroRect.top) / heroRect.height, 1);
+        target = progress;
+      } else if (heroRect.top >= 0) {
+        target = 0;
+      } else {
+        target = 1;
+      }
       if (!frame) frame = requestAnimationFrame(update);
     };
 
