@@ -68,7 +68,8 @@ interface ExportSectionProps {
     mode: "draft" | "direct",
     blob: Blob,
     onProgress?: (phase: string, progress: number) => void
-  ) => Promise<{ publishId?: string; status?: string; error?: string }>;
+  ) => Promise<{ publishId?: string; status?: string; privacyUsed?: string; creatorUsername?: string; error?: string }>;
+  onCheckPublishStatus?: (publishId: string) => Promise<{ status?: string; error?: string }>;
 }
 
 const fmtEta = (sec: number) => {
@@ -110,6 +111,7 @@ export const ExportSection = memo<ExportSectionProps>(({
   onRemoveExportedVideo,
   onLoginWithTikTok,
   onPublishBlob,
+  onCheckPublishStatus,
 }) => (
   <ControlSection id="export" title="Exportar Vídeo">
     <GlassPanel ariaLabel="Exportar vídeo">
@@ -306,6 +308,7 @@ export const ExportSection = memo<ExportSectionProps>(({
           loginWithTikTok={onLoginWithTikTok}
           onEnsureExport={onExportOnly}
           onPublishBlob={onPublishBlob}
+          onCheckPublishStatus={onCheckPublishStatus}
         />
       </div>
     </GlassPanel>

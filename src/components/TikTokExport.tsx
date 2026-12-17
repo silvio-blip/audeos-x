@@ -22,7 +22,8 @@ interface TikTokExportProps {
     mode: "draft" | "direct",
     blob: Blob,
     onProgress?: (phase: string, progress: number) => void
-  ) => Promise<{ publishId?: string; status?: string; error?: string }>;
+  ) => Promise<{ publishId?: string; status?: string; privacyUsed?: string; creatorUsername?: string; error?: string }>;
+  onCheckPublishStatus?: (publishId: string) => Promise<{ status?: string; error?: string }>;
 }
 
 const VIDEO_MAX_BYTES = 500 * 1024 * 1024; // 500 MB
@@ -39,6 +40,7 @@ export const TikTokExport = memo<TikTokExportProps>(({
   loginWithTikTok,
   onEnsureExport,
   onPublishBlob,
+  onCheckPublishStatus,
 }) => {
   const [publishState, setPublishState] = useState<{
     active: boolean;
@@ -46,8 +48,21 @@ export const TikTokExport = memo<TikTokExportProps>(({
     progress: number;
     publishId?: string;
     status?: string;
+    privacyUsed?: string;
+    creatorUsername?: string;
+    checkingStatus?: boolean;
     error: string | null;
-  }>({ active: false, phase: "", progress: 0, publishId: undefined, status: undefined, error: null });
+  }>({
+    active: false,
+    phase: "",
+    progress: 0,
+    publishId: undefined,
+    status: undefined,
+    privacyUsed: undefined,
+    creatorUsername: undefined,
+    checkingStatus: false,
+    error: null,
+  });
 
   const [directVideoFile, setDirectVideoFile] = useState<{ file: File; url: string } | null>(null);
   const directVideoUrlRef = useRef<string | null>(null);
@@ -129,6 +144,9 @@ export const TikTokExport = memo<TikTokExportProps>(({
       progress: 100,
       publishId: result.publishId,
       status: result.status,
+      privacyUsed: result.privacyUsed,
+      creatorUsername: result.creatorUsername,
+      checkingStatus: false,
       error: null,
     });
   }, [user, selectedVideo, onEnsureExport, onPublishBlob]);
@@ -234,9 +252,28 @@ export const TikTokExport = memo<TikTokExportProps>(({
       progress: 100,
       publishId: result.publishId,
       status: result.status,
+      privacyUsed: result.privacyUsed,
+      creatorUsername: result.creatorUsername,
+      checkingStatus: false,
       error: null,
     });
   }, [user, directVideoFile, onPublishBlob]);
+
+  const handleRecheckStatus = useCallback(async () => {
+    if (!onCheckPublishStatus || !publishState.publishId) return;
+    setPublishState((prev) => ({ ...prev, checkingStatus: true, error: null }));
+    const res = await onCheckPublishStatus(publishState.publishId);
+    if (res.error) {
+      setPublishState((prev) => ({ ...prev, checkingStatus: false, status: res.status ?? prev.status, error: res.error || null }));
+      return;
+    }
+    setPublishState((prev) => ({
+      ...prev,
+      checkingStatus: false,
+      status: res.status || prev.status,
+      error: null,
+    }));
+  }, [onCheckPublishStatus, publishState.publishId]);
 
   return (
     <div className="tiktok-export">
@@ -352,16 +389,36 @@ export const TikTokExport = memo<TikTokExportProps>(({
             </div>
           )}
           {publishState.publishId && (
-            <p className="tiktok-export-success">
-              <TikTokIcon size={15} className="tiktok-btn-icon" />
-              <span>
-                {publishState.status === "SEND_TO_USER_INBOX"
-                  ? `Entregue na Caixa de Entrada do TikTok! Abre o app TikTok → Caixa de Entrada → Notificações do sistema para concluir/guardar em Rascunhos. ID: ${publishState.publishId}`
-                  : publishState.status === "PUBLISH_COMPLETE"
-                    ? `Publicado diretamente no TikTok! ID: ${publishState.publishId}`
-                    : `Enviado para processamento no TikTok (${publishState.status || "PROCESSING"}). Verifica a Caixa de Entrada / Notificações do app TikTok em instantes. ID: ${publishState.publishId}`}
-              </span>
-            </p>
+            <div className="flex flex-col gap-2">
+              <p className="tiktok-export-success">
+                <TikTokIcon size={15} className="tiktok-btn-icon" />
+                <span>
+                  {(() => {
+                    const acct = publishState.creatorUsername ? ` (@${publishState.creatorUsername})` : "";
+                    const isSelfOnly = (publishState.privacyUsed || "").includes("SELF_ONLY");
+                    if (publishState.status === "PUBLISH_COMPLETE") {
+                      return isSelfOnly
+                        ? `Publicado no TikTok em modo PRIVADO (Só você 🔒)${acct}. Como o app ainda está em análise do TikTok, ele não aparece no feed público — abre o teu perfil no TikTok e toca no ícone do cadeado 🔒 (Vídeos privados). ID: ${publishState.publishId}`
+                        : `Publicado no perfil do TikTok${acct}! ID: ${publishState.publishId}`;
+                    }
+                    if (publishState.status === "SEND_TO_USER_INBOX") {
+                      return `Entregue na Caixa de Entrada do TikTok${acct} (ainda NÃO publicado no perfil). Abre o app TikTok → Caixa de Entrada → Notificações do sistema e toca na notificação para finalizar/publicar. ID: ${publishState.publishId}`;
+                    }
+                    return `Vídeo enviado para o TikTok${acct}, mas ainda em processamento (${publishState.status || "PROCESSING"}) — ainda não aparece no perfil. Clica abaixo para verificar novamente em instantes. ID: ${publishState.publishId}`;
+                  })()}
+                </span>
+              </p>
+              {onCheckPublishStatus && (
+                <button
+                  type="button"
+                  disabled={publishState.checkingStatus}
+                  onClick={() => void handleRecheckStatus()}
+                  className="btn morf-button btn--mini btn--outline"
+                >
+                  {publishState.checkingStatus ? "A verificar no TikTok…" : "Verificar estado no TikTok"}
+                </button>
+              )}
+            </div>
           )}
           {publishState.error && (
             <p className="export-error">{publishState.error}</p>

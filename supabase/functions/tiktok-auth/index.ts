@@ -91,6 +91,19 @@ serve(async (req) => {
 
   try {
     const url = new URL(req.url);
+    if (url.pathname.endsWith("/tiktoknlBwq99JxK9cR2PlhJSJ600AqsSotduR.txt")) {
+      return new Response("tiktok-developers-site-verification=nlBwq99JxK9cR2PlhJSJ600AqsSotduR", {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+    if (url.pathname.endsWith("/tiktokqIxT1w0XJqjvMb5OMPFUvdRIzdKS9WoO.txt")) {
+      return new Response("tiktok-developers-site-verification=qIxT1w0XJqjvMb5OMPFUvdRIzdKS9WoO", {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+
     const code = url.searchParams.get("code");
     const error = url.searchParams.get("error");
     const errorDescription = url.searchParams.get("error_description");

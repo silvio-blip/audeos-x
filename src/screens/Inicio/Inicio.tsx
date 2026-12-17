@@ -654,7 +654,7 @@ export const Inicio = (): JSX.Element => {
       mode: "draft" | "direct",
       videoBlob: Blob,
       onProgress?: (phase: string, progress: number) => void
-    ): Promise<{ publishId?: string; status?: string; error?: string }> => {
+    ): Promise<{ publishId?: string; status?: string; privacyUsed?: string; creatorUsername?: string; error?: string }> => {
       if (!user) return { error: "Faça login com TikTok primeiro." };
       if (!videoBlob || videoBlob.size === 0) return { error: "O vídeo selecionado está vazio." };
 
@@ -701,8 +701,11 @@ export const Inicio = (): JSX.Element => {
       };
 
       try {
-        const rawType = (videoBlob.type || "video/mp4").split(";")[0].trim();
-        const mimeType = rawType.startsWith("video/") ? rawType : "video/mp4";
+        const rawType = (videoBlob.type || "video/mp4").split(";")[0].trim().toLowerCase();
+        const mimeType =
+          rawType === "video/mp4" || rawType === "video/quicktime" || rawType === "video/webm"
+            ? rawType
+            : "video/mp4";
 
         onProgress?.("A iniciar envio no TikTok…", 18);
 
@@ -772,14 +775,20 @@ export const Inicio = (): JSX.Element => {
             if (!chunkRes.ok || chunkData.error) {
               return { error: parseErrMessage(chunkRes.status, chunkData) };
             }
+            if (i === totalChunks - 1 && chunkData.status && chunkData.status !== 201 && chunkData.status !== 200) {
+              return {
+                error: `Upload incompleto no TikTok (último chunk retornou HTTP ${chunkData.status} em vez de 201 Created).`,
+              };
+            }
           }
         }
 
-        // Passo 3: confirmar estado real no TikTok (/status/fetch) para detectar FAILED ou SEND_TO_USER_INBOX
+        // Passo 3: confirmar estado real no TikTok (/status/fetch) para detectar FAILED, SELF_ONLY ou SEND_TO_USER_INBOX
         let finalStatus = "PROCESSING_UPLOAD";
-        for (let attempt = 0; attempt < 15; attempt++) {
-          onProgress?.("A validar vídeo nos servidores do TikTok…", Math.min(96, 72 + attempt * 2));
-          await new Promise((r) => setTimeout(r, attempt === 0 ? 1500 : 2000));
+        let statusFetchErrors = 0;
+        for (let attempt = 0; attempt < 24; attempt++) {
+          onProgress?.("A confirmar publicação nos servidores do TikTok…", Math.min(97, 72 + attempt));
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 1800 : 2200));
 
           const stRes = await fetch(endpoint, {
             method: "POST",
@@ -795,9 +804,18 @@ export const Inicio = (): JSX.Element => {
           });
           const stData = await stRes.json().catch(() => ({}));
           if (!stRes.ok || stData.error) {
-            // Se status/fetch não responder, devolve publishId ainda em processamento
-            break;
+            statusFetchErrors++;
+            if (statusFetchErrors >= 3) {
+              return {
+                publishId: initData.publish_id,
+                status: "UNKNOWN",
+                privacyUsed: initData.privacy_used || undefined,
+                creatorUsername: initData.creator_username || undefined,
+              };
+            }
+            continue;
           }
+          statusFetchErrors = 0;
           const st = String(stData.status || "");
           finalStatus = st || finalStatus;
           if (st === "FAILED") {
@@ -809,10 +827,48 @@ export const Inicio = (): JSX.Element => {
         }
 
         setTiktokConnected(true);
-        return { publishId: initData.publish_id, status: finalStatus };
+        return {
+          publishId: initData.publish_id,
+          status: finalStatus,
+          privacyUsed: initData.privacy_used || undefined,
+          creatorUsername: initData.creator_username || undefined,
+        };
       } catch (err: unknown) {
         return { error: err instanceof Error ? err.message : "Erro ao publicar no TikTok." };
       }
+    },
+    [user, clientSupabase]
+  );
+
+  const checkTikTokPublishStatus = useCallback(
+    async (publishId: string): Promise<{ status?: string; error?: string }> => {
+      if (!user || !publishId) return { error: "Sessão ou publish_id inválido." };
+      const { data: { session } } = await clientSupabase.auth.getSession();
+      const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || "";
+      const bearer = session?.access_token || anonKey;
+      const endpoint = "https://amzzyizrzweprjunxcji.supabase.co/functions/v1/tiktok-publish";
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+          ...(anonKey ? { apikey: anonKey } : {}),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "status",
+          user_id: user.id,
+          publish_id: publishId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        return { error: data?.error || `Erro ${res.status} ao consultar o TikTok.` };
+      }
+      if (data.status === "FAILED") {
+        return { status: "FAILED", error: `TikTok rejeitou o vídeo (${data.fail_reason || "erro desconhecido"}).` };
+      }
+      return { status: String(data.status || "UNKNOWN") };
     },
     [user, clientSupabase]
   );
@@ -885,14 +941,18 @@ export const Inicio = (): JSX.Element => {
           message: result.error,
         });
       } else {
+        const acct = result.creatorUsername ? ` (@${result.creatorUsername})` : "";
+        const isSelfOnly = (result.privacyUsed || "").includes("SELF_ONLY");
         setAutoPublishStatus({
           state: "success",
           message:
             result.status === "PUBLISH_COMPLETE"
-              ? "Publicado automaticamente no TikTok!"
+              ? isSelfOnly
+                ? `Publicado em modo PRIVADO (Só você 🔒)${acct}! Abre o teu perfil no TikTok e toca no ícone do cadeado 🔒.`
+                : `Publicado no perfil do TikTok${acct}!`
               : result.status === "SEND_TO_USER_INBOX"
-                ? "Entregue na Caixa de Entrada do TikTok! Abre as Notificações no app TikTok para concluir."
-                : "Enviado para processamento no TikTok!",
+                ? `Entregue na Caixa de Entrada do TikTok${acct}! Abre Notificações do sistema no app TikTok para concluir.`
+                : `Vídeo enviado${acct}, mas ainda está em processamento no TikTok (${result.status || "PROCESSING"}). Verifica em 1 minuto.`,
           publishId: result.publishId,
         });
       }
@@ -989,6 +1049,7 @@ export const Inicio = (): JSX.Element => {
           onRemoveExportedVideo={handleRemoveExportedVideo}
           onLoginWithTikTok={loginWithTikTok}
           onPublishBlob={publishBlobToTikTok}
+          onCheckPublishStatus={checkTikTokPublishStatus}
         />
       ),
     }),
@@ -1039,6 +1100,7 @@ export const Inicio = (): JSX.Element => {
       handleRemoveExportedVideo,
       loginWithTikTok,
       publishBlobToTikTok,
+      checkTikTokPublishStatus,
     ]
   );
 

@@ -142,7 +142,10 @@ function isAllowedTikTokUploadUrl(rawUrl: string): boolean {
       host.endsWith(".tiktok.com") ||
       host.endsWith(".tiktokv.com") ||
       host.endsWith(".tiktokcdn.com") ||
+      host.endsWith(".tiktokcdn-us.com") ||
+      host.endsWith(".tiktokcdn-eu.com") ||
       host.endsWith(".byteoversea.com") ||
+      host.endsWith(".byteoversea.net") ||
       host.endsWith(".ibytedtos.com") ||
       host.endsWith(".bytedance.com")
     );
@@ -151,8 +154,27 @@ function isAllowedTikTokUploadUrl(rawUrl: string): boolean {
   }
 }
 
-async function getPrivacyLevel(accessToken: string, mode: string): Promise<string> {
-  if (mode !== "direct") return "SELF_ONLY";
+const ALLOWED_TIKTOK_VIDEO_MIMES = new Set(["video/mp4", "video/quicktime", "video/webm"]);
+function normalizeTikTokVideoMime(raw: string): string {
+  const clean = (raw || "").split(";")[0].trim().toLowerCase();
+  return ALLOWED_TIKTOK_VIDEO_MIMES.has(clean) ? clean : "video/mp4";
+}
+
+interface CreatorInfoResult {
+  privacyLevel: string;
+  creatorUsername?: string;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  commentDisabled: boolean;
+}
+
+async function getCreatorInfo(accessToken: string, mode: string): Promise<CreatorInfoResult> {
+  const result: CreatorInfoResult = {
+    privacyLevel: "SELF_ONLY",
+    duetDisabled: false,
+    stitchDisabled: false,
+    commentDisabled: false,
+  };
   try {
     const res = await fetch("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", {
       method: "POST",
@@ -163,14 +185,23 @@ async function getPrivacyLevel(accessToken: string, mode: string): Promise<strin
       body: "{}",
     });
     const data = await res.json();
-    const options: string[] = data?.data?.privacy_level_options || [];
-    console.log("[tiktok-publish] privacy_level_options:", options);
-    if (options.includes("PUBLIC_TO_EVERYONE")) return "PUBLIC_TO_EVERYONE";
-    if (options.length > 0) return options[0];
+    const info = data?.data || {};
+    if (typeof info.creator_username === "string" && info.creator_username) {
+      result.creatorUsername = info.creator_username;
+    }
+    result.duetDisabled = Boolean(info.duet_disabled);
+    result.stitchDisabled = Boolean(info.stitch_disabled);
+    result.commentDisabled = Boolean(info.comment_disabled);
+    if (mode === "direct") {
+      const options: string[] = info.privacy_level_options || [];
+      console.log("[tiktok-publish] creator:", result.creatorUsername, "privacy_level_options:", options);
+      if (options.includes("PUBLIC_TO_EVERYONE")) result.privacyLevel = "PUBLIC_TO_EVERYONE";
+      else if (options.length > 0) result.privacyLevel = options[0];
+    }
   } catch (err) {
     console.error("[tiktok-publish] Falha ao obter creator_info, usando SELF_ONLY:", err);
   }
-  return "SELF_ONLY";
+  return result;
 }
 
 function jsonError(message: string, status: number, details?: any): Response {
@@ -192,11 +223,13 @@ async function initTikTokPublish(
   chunkSize: number;
   totalChunkCount: number;
   privacyUsed: string;
+  creatorUsername?: string;
   triedDirect: boolean;
   _error?: string;
   _details?: any;
 }> {
-  const privacyLevel = await getPrivacyLevel(accessToken, publishMode);
+  const creatorInfo = await getCreatorInfo(accessToken, publishMode);
+  const privacyLevel = creatorInfo.privacyLevel;
 
   const initEndpoint =
     publishMode === "direct"
@@ -226,9 +259,9 @@ async function initTikTokPublish(
           post_info: {
             title,
             privacy_level: privacyLevel,
-            disable_duet: false,
-            disable_stitch: false,
-            disable_comment: false,
+            disable_duet: creatorInfo.duetDisabled,
+            disable_stitch: creatorInfo.stitchDisabled,
+            disable_comment: creatorInfo.commentDisabled,
             video_cover_timestamp_ms: 1000,
           },
           source_info: sourceInfo,
@@ -282,6 +315,7 @@ async function initTikTokPublish(
         chunkSize: chunkPlan.chunkSize,
         totalChunkCount: chunkPlan.totalChunkCount,
         privacyUsed: "SELF_ONLY (fallback)",
+        creatorUsername: creatorInfo.creatorUsername,
         triedDirect: true,
       };
     }
@@ -296,6 +330,7 @@ async function initTikTokPublish(
       chunkSize: chunkPlan.chunkSize,
       totalChunkCount: chunkPlan.totalChunkCount,
       privacyUsed: privacyLevel,
+      creatorUsername: creatorInfo.creatorUsername,
       triedDirect: true,
       _error: err2Msg,
       _details: initData2,
@@ -312,6 +347,7 @@ async function initTikTokPublish(
       chunkSize: chunkPlan.chunkSize,
       totalChunkCount: chunkPlan.totalChunkCount,
       privacyUsed: privacyLevel,
+      creatorUsername: creatorInfo.creatorUsername,
       triedDirect: false,
       _error: errMsg,
       _details: initData,
@@ -324,6 +360,7 @@ async function initTikTokPublish(
     chunkSize: chunkPlan.chunkSize,
     totalChunkCount: chunkPlan.totalChunkCount,
     privacyUsed: privacyLevel,
+    creatorUsername: creatorInfo.creatorUsername,
     triedDirect: false,
   };
 }
@@ -375,16 +412,18 @@ serve(async (req) => {
         return jsonError("Cabeçalhos ou corpo do chunk em falta.", 400);
       }
 
-      const cleanVideoType = videoType.split(";")[0].trim();
+      const normalizedVideoMime = normalizeTikTokVideoMime(videoType);
       const uploadRes = await fetch(uploadUrl, {
         method: "PUT",
         headers: {
-          "Content-Type": cleanVideoType.startsWith("video/") ? cleanVideoType : "video/mp4",
+          "Content-Type": normalizedVideoMime,
           "Content-Length": contentLength,
           "Content-Range": contentRange,
         },
         body: req.body,
       });
+
+      console.log("[tiktok-publish] Chunk PUT:", contentRange, "type:", normalizedVideoMime, "-> HTTP", uploadRes.status);
 
       if (!uploadRes.ok) {
         const errText = await uploadRes.text().catch(() => "");
@@ -479,6 +518,7 @@ serve(async (req) => {
         total_chunk_count: result.totalChunkCount,
         mode,
         privacy_used: result.privacyUsed,
+        creator_username: result.creatorUsername || null,
       }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
