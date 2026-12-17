@@ -650,7 +650,11 @@ export const Inicio = (): JSX.Element => {
   }, [audioState.loop, setLoop]);
 
   const publishBlobToTikTok = useCallback(
-    async (mode: "draft" | "direct", videoBlob: Blob): Promise<{ publishId?: string; error?: string }> => {
+    async (
+      mode: "draft" | "direct",
+      videoBlob: Blob,
+      onProgress?: (phase: string, progress: number) => void
+    ): Promise<{ publishId?: string; status?: string; error?: string }> => {
       if (!user) return { error: "Faça login com TikTok primeiro." };
       if (!videoBlob || videoBlob.size === 0) return { error: "O vídeo selecionado está vazio." };
 
@@ -665,15 +669,42 @@ export const Inicio = (): JSX.Element => {
 
       const parseErrMessage = (status: number, data: any): string => {
         const detailMsg = data?.details?.error?.message || data?.details?.message || "";
+        const baseError = String(data?.error || "");
+        if (baseError.includes("Auditoria") || baseError.includes("Publicação Direta bloqueada")) {
+          return baseError;
+        }
         const privacyHint = data?.privacy_used ? ` (privacidade: ${data.privacy_used})` : "";
-        const triedDirectHint = data?.triedDirect ? " [tentou modo direto, caiu para rascunho]" : "";
-        return detailMsg
-          ? `${data?.error || "Erro TikTok"}: ${detailMsg}${privacyHint}${triedDirectHint}`
-          : data?.error || `Erro ${status} ao publicar no TikTok`;
+        const triedDirectHint = data?.triedDirect ? " [tentou modo direto]" : "";
+        return detailMsg && !baseError.includes(detailMsg)
+          ? `${baseError || "Erro TikTok"}: ${detailMsg}${privacyHint}${triedDirectHint}`
+          : baseError || `Erro ${status} ao publicar no TikTok`;
+      };
+
+      const mapFailReason = (reason: string): string => {
+        const r = reason.toLowerCase();
+        if (r.includes("file_format")) {
+          return `O TikTok rejeitou o formato do vídeo (${reason}). Exporta o vídeo novamente em MP4.`;
+        }
+        if (r.includes("duration")) {
+          return `Duração do vídeo não aceite pelo TikTok (${reason}).`;
+        }
+        if (r.includes("frame_rate") || r.includes("picture_size") || r.includes("resolution")) {
+          return `Resolução/FPS do vídeo não suportados pelo TikTok (${reason}).`;
+        }
+        if (r.includes("spam_risk_too_many_pending_share")) {
+          return "Tens demasiados rascunhos/envios pendentes na Caixa de Entrada do TikTok (limite diário). Abre as notificações no app do TikTok para concluir ou limpar os anteriores.";
+        }
+        if (r.includes("spam_risk")) {
+          return `O TikTok bloqueou temporariamente o envio por limite de publicações (${reason}).`;
+        }
+        return `O TikTok recusou o vídeo após o envio (${reason}).`;
       };
 
       try {
-        const mimeType = videoBlob.type && videoBlob.type.startsWith("video/") ? videoBlob.type : "video/mp4";
+        const rawType = (videoBlob.type || "video/mp4").split(";")[0].trim();
+        const mimeType = rawType.startsWith("video/") ? rawType : "video/mp4";
+
+        onProgress?.("A iniciar envio no TikTok…", 18);
 
         // Passo 1: init leve (apenas JSON) para obter publish_id, upload_url e plano de chunks
         const initRes = await fetch(endpoint, {
@@ -712,6 +743,13 @@ export const Inicio = (): JSX.Element => {
 
         if (uploadUrl) {
           for (let i = 0; i < totalChunks; i++) {
+            const pct = 22 + Math.round(((i + 0.5) / totalChunks) * 48);
+            onProgress?.(
+              totalChunks > 1
+                ? `A enviar vídeo para o TikTok (${i + 1}/${totalChunks})…`
+                : "A enviar vídeo para o TikTok…",
+              pct
+            );
             const start = i * chunkSize;
             const end = i === totalChunks - 1 ? totalBytes : Math.min(totalBytes, (i + 1) * chunkSize);
             const chunk = videoBlob.slice(start, end);
@@ -737,8 +775,41 @@ export const Inicio = (): JSX.Element => {
           }
         }
 
+        // Passo 3: confirmar estado real no TikTok (/status/fetch) para detectar FAILED ou SEND_TO_USER_INBOX
+        let finalStatus = "PROCESSING_UPLOAD";
+        for (let attempt = 0; attempt < 15; attempt++) {
+          onProgress?.("A validar vídeo nos servidores do TikTok…", Math.min(96, 72 + attempt * 2));
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 1500 : 2000));
+
+          const stRes = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              action: "status",
+              user_id: user.id,
+              publish_id: initData.publish_id,
+            }),
+          });
+          const stData = await stRes.json().catch(() => ({}));
+          if (!stRes.ok || stData.error) {
+            // Se status/fetch não responder, devolve publishId ainda em processamento
+            break;
+          }
+          const st = String(stData.status || "");
+          finalStatus = st || finalStatus;
+          if (st === "FAILED") {
+            return { error: mapFailReason(String(stData.fail_reason || "erro desconhecido")) };
+          }
+          if (st === "SEND_TO_USER_INBOX" || st === "PUBLISH_COMPLETE") {
+            break;
+          }
+        }
+
         setTiktokConnected(true);
-        return { publishId: initData.publish_id };
+        return { publishId: initData.publish_id, status: finalStatus };
       } catch (err: unknown) {
         return { error: err instanceof Error ? err.message : "Erro ao publicar no TikTok." };
       }
@@ -805,7 +876,9 @@ export const Inicio = (): JSX.Element => {
             ? `A publicar "${item.name}" diretamente no TikTok…`
             : `A enviar "${item.name}" como rascunho para o TikTok…`,
       });
-      const result = await publishBlobToTikTok(publishMode, item.blob);
+      const result = await publishBlobToTikTok(publishMode, item.blob, (phase) => {
+        setAutoPublishStatus({ state: "sending", message: phase });
+      });
       if (result.error) {
         setAutoPublishStatus({
           state: "error",
@@ -815,9 +888,11 @@ export const Inicio = (): JSX.Element => {
         setAutoPublishStatus({
           state: "success",
           message:
-            publishMode === "direct"
+            result.status === "PUBLISH_COMPLETE"
               ? "Publicado automaticamente no TikTok!"
-              : "Enviado automaticamente como rascunho no TikTok!",
+              : result.status === "SEND_TO_USER_INBOX"
+                ? "Entregue na Caixa de Entrada do TikTok! Abre as Notificações no app TikTok para concluir."
+                : "Enviado para processamento no TikTok!",
           publishId: result.publishId,
         });
       }

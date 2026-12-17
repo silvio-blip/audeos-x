@@ -287,25 +287,33 @@ async function initTikTokPublish(
     }
 
     const err2 = extractTikTokError(initData2);
+    const err2Msg =
+      err2.code === "unaudited_client_can_only_post_to_private_accounts"
+        ? "Publicação Direta bloqueada pelo TikTok: este app ainda não passou na auditoria Direct Post do TikTok. Para publicar diretamente agora, muda a tua conta TikTok para Privada (só você vê), ou usa 'Enviar como Rascunho (Inbox)' para contas públicas."
+        : err2.message || "Falha ao iniciar publicação (direto e fallback falharam)";
     return {
       publish_id: "",
       chunkSize: chunkPlan.chunkSize,
       totalChunkCount: chunkPlan.totalChunkCount,
       privacyUsed: privacyLevel,
       triedDirect: true,
-      _error: err2.message || "Falha ao iniciar publicação (direto e fallback falharam)",
+      _error: err2Msg,
       _details: initData2,
     };
   }
 
   if ((initData.error?.code && initData.error.code !== "ok") || !initData.data?.publish_id) {
+    const errMsg =
+      tikTokErr.code === "unaudited_client_can_only_post_to_private_accounts"
+        ? "Publicação Direta bloqueada pelo TikTok: este app ainda não passou na auditoria Direct Post do TikTok. Para publicar diretamente agora, muda a tua conta TikTok para Privada, ou usa 'Enviar como Rascunho (Inbox)'."
+        : tikTokErr.message || "Falha ao iniciar publicação no TikTok";
     return {
       publish_id: "",
       chunkSize: chunkPlan.chunkSize,
       totalChunkCount: chunkPlan.totalChunkCount,
       privacyUsed: privacyLevel,
       triedDirect: false,
-      _error: tikTokErr.message || "Falha ao iniciar publicação no TikTok",
+      _error: errMsg,
       _details: initData,
     };
   }
@@ -367,10 +375,11 @@ serve(async (req) => {
         return jsonError("Cabeçalhos ou corpo do chunk em falta.", 400);
       }
 
+      const cleanVideoType = videoType.split(";")[0].trim();
       const uploadRes = await fetch(uploadUrl, {
         method: "PUT",
         headers: {
-          "Content-Type": videoType.startsWith("video/") ? videoType : "video/mp4",
+          "Content-Type": cleanVideoType.startsWith("video/") ? cleanVideoType : "video/mp4",
           "Content-Length": contentLength,
           "Content-Range": contentRange,
         },
@@ -380,16 +389,16 @@ serve(async (req) => {
       if (!uploadRes.ok) {
         const errText = await uploadRes.text().catch(() => "");
         console.error("[tiktok-publish] Erro ao enviar chunk stream:", uploadRes.status, errText);
-        return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText });
+        return jsonError("Falha ao enviar o vídeo para o TikTok", 502, { details: errText, status: uploadRes.status });
       }
 
-      return new Response(JSON.stringify({ ok: true }), {
+      return new Response(JSON.stringify({ ok: true, status: uploadRes.status }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // Modo 2: JSON init (action: "init") — devolve publish_id + upload_url + plano de chunks sem trafegar vídeo
+    // Modo 2: JSON ("status" ou "init")
     const contentType = req.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const body = await req.json().catch(() => ({}));
@@ -397,6 +406,43 @@ serve(async (req) => {
       if (bodyUserId && bodyUserId !== sessionUserId) {
         return jsonError("user_id não corresponde à sessão", 403);
       }
+
+      if (body.action === "status") {
+        const publishId = typeof body.publish_id === "string" ? body.publish_id.trim() : "";
+        if (!publishId) {
+          return jsonError("publish_id em falta.", 400);
+        }
+        const accessToken = await getValidAccessToken(supabaseAdmin, sessionUserId);
+        if (!accessToken) {
+          return jsonError("Token do TikTok não disponível. Faça login novamente.", 401);
+        }
+        const statusRes = await fetch("https://open.tiktokapis.com/v2/post/publish/status/fetch/", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json; charset=UTF-8",
+          },
+          body: JSON.stringify({ publish_id: publishId }),
+        });
+        const statusData = await statusRes.json().catch(() => ({}));
+        console.log("[tiktok-publish] Status fetch:", publishId, JSON.stringify(statusData));
+
+        if (!statusRes.ok || (statusData?.error?.code && statusData.error.code !== "ok")) {
+          const err = extractTikTokError(statusData);
+          return jsonError(err.message || "Falha ao consultar estado da publicação", 400, { details: statusData });
+        }
+
+        return new Response(JSON.stringify({
+          status: statusData?.data?.status || "UNKNOWN",
+          fail_reason: statusData?.data?.fail_reason || null,
+          uploaded_bytes: statusData?.data?.uploaded_bytes ?? null,
+          publicaly_available_post_id: statusData?.data?.publicaly_available_post_id || null,
+        }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       const videoSize = Number(body.video_size || 0);
       const videoUrl = typeof body.video_url === "string" ? body.video_url : "";
       const mode: "draft" | "direct" = body.publish_mode === "direct" ? "direct" : "draft";

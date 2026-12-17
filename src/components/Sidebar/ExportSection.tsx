@@ -64,7 +64,11 @@ interface ExportSectionProps {
   onDownloadExportedVideo: (item: ExportedVideoItem) => void;
   onRemoveExportedVideo: (id: string) => void;
   onLoginWithTikTok: () => void;
-  onPublishBlob: (mode: "draft" | "direct", blob: Blob) => Promise<{ publishId?: string; error?: string }>;
+  onPublishBlob: (
+    mode: "draft" | "direct",
+    blob: Blob,
+    onProgress?: (phase: string, progress: number) => void
+  ) => Promise<{ publishId?: string; status?: string; error?: string }>;
 }
 
 const fmtEta = (sec: number) => {
