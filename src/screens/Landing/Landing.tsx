@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
@@ -10,24 +10,9 @@ import {
 } from "../../lib/pricing";
 import "./landing.css";
 
-function LogoMark() {
-  return (
-    <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false">
-      <rect width="32" height="32" rx="10" fill="#0f172a" />
-      <path
-        d="M7 16h3.2l1.7-5 3.1 10 2.6-7.2L19 16h6"
-        stroke="#67e8f9"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 function CheckIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
       <path
         d="M3 8.5 6.4 12 13 4.5"
         stroke="currentColor"
@@ -35,6 +20,51 @@ function CheckIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+function FeatureIcon({ name }: { name: "wave" | "export" | "tiktok" | "tokens" }) {
+  const paths: Record<string, React.ReactNode> = {
+    wave: (
+      <>
+        <path d="M4 12h3l2-5 3 10 2-5h6" />
+      </>
+    ),
+    export: (
+      <>
+        <path d="M12 3v10m0 0 4-4m-4 4-4-4" />
+        <path d="M4 17h16" />
+      </>
+    ),
+    tiktok: (
+      <>
+        <path d="M14 8.5a4 4 0 1 1-3-3.9" />
+        <path d="M14 3v6a4 4 0 1 1-3 3.9" />
+        <path d="M11 12.5 14 9" />
+      </>
+    ),
+    tokens: (
+      <>
+        <rect x="3" y="8" width="12" height="8" rx="2" />
+        <path d="M6 8V6a3 3 0 0 1 3-3h4a3 3 0 0 1 3 3v2" />
+        <path d="M3 12h12" />
+      </>
+    ),
+  };
+
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {paths[name]}
     </svg>
   );
 }
@@ -65,6 +95,16 @@ const FAQ_ITEMS = [
 export function Landing() {
   const [activePackage, setActivePackage] = useState<TokenPackage | null>(null);
   const [openFaq, setOpenFaq] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [soundOn, setSoundOn] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = true;
+    void video.play().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!activePackage) return;
@@ -83,86 +123,137 @@ export function Landing() {
     };
   }, [activePackage]);
 
+  const toggleSound = async () => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (soundOn) {
+      video.muted = true;
+      await video.play().catch(() => {});
+      setSoundOn(false);
+      return;
+    }
+
+    video.muted = false;
+    try {
+      await video.play();
+    } catch {
+      // O browser pode bloquear a reprodução até ao próximo gesto do utilizador.
+    }
+    setSoundOn(true);
+  };
+
   return (
     <div className="lp-root">
       <a className="lp-skip-link" href="#conteudo">
         Ir para o conteúdo
       </a>
 
-      <header className="lp-nav">
-        <div className="lp-nav__inner">
-          <Link className="lp-brand" to="/" aria-label="Àudeo X — página inicial">
-            <LogoMark />
-            <span>Àudeo X</span>
+      <header className="lp-topbar">
+        <div className="lp-topbar__inner">
+          <Link className="lp-logo" to="/">
+            ÀUDEO<span>X</span>
           </Link>
 
-          <nav className="lp-nav__links" aria-label="Navegação principal">
-            <a href="#como-funciona">Como funciona</a>
-            <a href="#recursos">Recursos</a>
-            <a href="#precos">Preços</a>
-            <a href="#faq">FAQ</a>
+          <nav className="lp-nav">
+            <a href="#conteudo" onClick={() => setMenuOpen(false)}>
+              Início
+            </a>
+            <a href="#como-funciona" onClick={() => setMenuOpen(false)}>
+              Como funciona
+            </a>
+            <a href="#recursos" onClick={() => setMenuOpen(false)}>
+              Recursos
+            </a>
+            <a href="#precos" onClick={() => setMenuOpen(false)}>
+              Preço
+            </a>
+            <a href="#faq" onClick={() => setMenuOpen(false)}>
+              FAQ
+            </a>
           </nav>
 
-          <div className="lp-nav__actions">
+          <div className="lp-topbar__actions">
             <Link className="lp-btn lp-btn--ghost" to="/editor">
               Entrar
             </Link>
-            <Link className="lp-btn lp-btn--primary" to="/editor">
-              Abrir Editor
-            </Link>
           </div>
+
+          <button
+            type="button"
+            className="lp-menu-toggle"
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            {menuOpen ? "Fechar" : "Menu"}
+          </button>
         </div>
+
+        {menuOpen ? (
+          <div className="lp-mobile-menu">
+            <a href="#conteudo" onClick={() => setMenuOpen(false)}>
+              Início
+            </a>
+            <a href="#como-funciona" onClick={() => setMenuOpen(false)}>
+              Como funciona
+            </a>
+            <a href="#recursos" onClick={() => setMenuOpen(false)}>
+              Recursos
+            </a>
+            <a href="#precos" onClick={() => setMenuOpen(false)}>
+              Preço
+            </a>
+            <a href="#faq" onClick={() => setMenuOpen(false)}>
+              FAQ
+            </a>
+            <div className="lp-mobile-menu__actions">
+              <Link className="lp-btn lp-btn--ghost" to="/editor" onClick={() => setMenuOpen(false)}>
+                Entrar
+              </Link>
+            </div>
+          </div>
+        ) : null}
       </header>
 
       <main id="conteudo">
         <section className="lp-hero">
-          <div className="lp-container lp-hero__grid">
+          <div className="lp-container lp-hero__inner">
             <div className="lp-hero__copy">
-              <p className="lp-eyebrow">Visualizador de Áudio Reativo</p>
               <h1>Transforma qualquer música em vídeos prontos para o TikTok.</h1>
               <p className="lp-hero__text">
-                Carrega o áudio, ajusta o efeito e exporta em poucos cliques. Sem assinatura: compra
-                tokens avulsos e usa quando quiseres.
+                Junta a música, ajusta o visual reativo e publica no TikTok.
               </p>
 
               <div className="lp-hero__actions">
-                <Link className="lp-btn lp-btn--primary lp-btn--large" to="/editor">
+                <Link className="lp-btn lp-btn--primary lp-btn--lg" to="/editor">
                   Começar Grátis
                 </Link>
-                <a className="lp-btn lp-btn--ghost lp-btn--large" href="#precos">
-                  Ver Pacotes de Tokens
+                <a className="lp-btn lp-btn--ghost lp-btn--lg" href="#precos">
+                  Ver Tokens
                 </a>
               </div>
 
-              <p className="lp-hero__badge">3 exportações grátis para começar</p>
+              <p className="lp-hero__note">3 exportações grátis para começar</p>
             </div>
 
-            <div className="lp-preview" aria-hidden="true">
-              <div className="lp-phone">
-                <div className="lp-phone__screen">
-                  <div className="lp-phone__bars">
-                    {Array.from({ length: 28 }, (_, index) => (
-                      <span
-                        key={index}
-                        className="lp-phone__bar"
-                        style={{
-                          height: `${28 + ((index * 37) % 62)}%`,
-                          animationDelay: `${index * 0.055}s`,
-                        }}
-                      />
-                    ))}
+            <div className="lp-hero__preview">
+              <div className="lp-preview">
+                <div className="lp-preview__screen">
+                  <video
+                    ref={videoRef}
+                    className="lp-preview__video"
+                    src="/adeo-vitrine.mp4"
+                    autoPlay
+                    muted
+                    loop
+                    playsInline
+                    preload="auto"
+                  />
+                  <div className="lp-preview__top">
+                    <span className="lp-preview__handle">@audeo.x</span>
                   </div>
-
-                  <div className="lp-phone__ui">
-                    <div className="lp-phone__top">
-                      <span className="lp-phone__handle">@audeo.x</span>
-                      <span className="lp-phone__pill">TikTok-ready</span>
-                    </div>
-                    <div className="lp-phone__caption">
-                      <span className="lp-phone__caption-title">Áudio reativo</span>
-                      <span className="lp-phone__caption-sub">Exportação pronta para partilhar</span>
-                    </div>
-                  </div>
+                  <button type="button" className="lp-preview__sound" onClick={toggleSound}>
+                    {soundOn ? "Silenciar" : "Ativar som"}
+                  </button>
                 </div>
               </div>
             </div>
@@ -172,124 +263,96 @@ export function Landing() {
         <section id="como-funciona" className="lp-section">
           <div className="lp-container">
             <div className="lp-section__head">
-              <p className="lp-eyebrow">Como funciona</p>
               <h2 className="lp-section__title">Do áudio ao TikTok em três passos.</h2>
-              <p className="lp-section__subtitle">Sem curvas de aprendizagem e sem mensalidades.</p>
+              <p className="lp-section__subtitle">
+                Sem curvas de aprendizagem e sem mensalidades.
+              </p>
             </div>
 
-            <div className="lp-steps">
-              <article className="lp-step">
+            <ol className="lp-steps">
+              <li className="lp-step">
                 <span className="lp-step__number">01</span>
-                <h3>Carrega a Música</h3>
-                <p>Seleciona um ficheiro de áudio ou vídeo e o visualizador reage em tempo real.</p>
-              </article>
-
-              <article className="lp-step">
+                <h3>Carrega a música</h3>
+                <p>Seleciona um áudio ou vídeo e o visualizador reage em tempo real.</p>
+              </li>
+              <li className="lp-step">
                 <span className="lp-step__number">02</span>
-                <h3>Ajusta o Efeito</h3>
+                <h3>Ajusta o efeito</h3>
                 <p>Escolhe estilos, cores e intensidade para o resultado ficar à tua maneira.</p>
-              </article>
-
-              <article className="lp-step">
+              </li>
+              <li className="lp-step">
                 <span className="lp-step__number">03</span>
-                <h3>Exporta e Publica</h3>
+                <h3>Exporta e publica</h3>
                 <p>Exporta o vídeo e envia para o TikTok como rascunho ou diretamente, conforme a opção.</p>
-              </article>
-            </div>
+              </li>
+            </ol>
           </div>
         </section>
 
-        <section id="recursos" className="lp-section lp-section--muted">
+        <section id="recursos" className="lp-section">
           <div className="lp-container">
             <div className="lp-section__head">
-              <p className="lp-eyebrow">Recursos</p>
               <h2 className="lp-section__title">Feito para criar rápido.</h2>
               <p className="lp-section__subtitle">
                 Uma ferramenta focada em áudio, efeitos e publicação — sem complicação.
               </p>
             </div>
 
-            <div className="lp-resources">
-              <article className="lp-resource">
-                <span className="lp-resource__icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-                    <path
-                      d="M4 12h3l2-5 3 10 2-5h6"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
+            <ul className="lp-features">
+              <li className="lp-feature">
+                <span className="lp-feature__icon">
+                  <FeatureIcon name="wave" />
                 </span>
-                <h3>Reatividade em tempo real</h3>
-                <p>O visual acompanha o áudio enquanto ajustas o efeito, sem esperar por processamentos.</p>
-              </article>
-
-              <article className="lp-resource">
-                <span className="lp-resource__icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-                    <path
-                      d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
+                <div>
+                  <h3>Reatividade em tempo real</h3>
+                  <p>
+                    O visual acompanha o áudio enquanto ajustas o efeito, sem esperar por
+                    processamentos.
+                  </p>
+                </div>
+              </li>
+              <li className="lp-feature">
+                <span className="lp-feature__icon">
+                  <FeatureIcon name="export" />
                 </span>
-                <h3>Exportação rápida</h3>
-                <p>Fica um ficheiro pronto a partilhar, com o visual e o áudio alinhados.</p>
-              </article>
-
-              <article className="lp-resource">
-                <span className="lp-resource__icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-                    <path
-                      d="M4 12c0-3.3 3.6-6 8-6s8 2.7 8 6-3.6 6-8 6-8-2.7-8-6Z"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                    />
-                    <path d="M4 12h3l1.5-3 2 6 1.5-4h5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                <div>
+                  <h3>Exportação rápida</h3>
+                  <p>Fica um ficheiro pronto a partilhar, com o visual e o áudio alinhados.</p>
+                </div>
+              </li>
+              <li className="lp-feature">
+                <span className="lp-feature__icon">
+                  <FeatureIcon name="tiktok" />
                 </span>
-                <h3>Publicação direta para o TikTok</h3>
-                <p>Envia o vídeo como rascunho ou publica diretamente depois de ligar a conta.</p>
-              </article>
-
-              <article className="lp-resource">
-                <span className="lp-resource__icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-                    <path
-                      d="M12 3v18M3 12h18"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                    />
-                    <path
-                      d="M12 3c2.5 0 4 1.8 4 4.5S14.5 12 12 12s-4-1.8-4-4.5S9.5 3 12 3Zm0 18c-2.5 0-4-1.8-4-4.5s1.5-4.5 4-4.5 4 1.8 4 4.5-1.5 4.5-4 4.5Z"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
+                <div>
+                  <h3>Publicação direta para o TikTok</h3>
+                  <p>
+                    Envia o vídeo como rascunho ou publica diretamente depois de ligar a conta.
+                  </p>
+                </div>
+              </li>
+              <li className="lp-feature">
+                <span className="lp-feature__icon">
+                  <FeatureIcon name="tokens" />
                 </span>
-                <h3>Sem mensalidade, com tokens avulsos</h3>
-                <p>Compras o pack que precisas e usas o saldo quando quiseres, sem compromisso mensal.</p>
-              </article>
-            </div>
+                <div>
+                  <h3>Sem mensalidade, com tokens avulsos</h3>
+                  <p>
+                    Compras o pack que precisas e usas o saldo quando quiseres, sem compromisso
+                    mensal.
+                  </p>
+                </div>
+              </li>
+            </ul>
           </div>
         </section>
 
         <section id="precos" className="lp-section">
           <div className="lp-container">
             <div className="lp-section__head">
-              <p className="lp-eyebrow">Preços</p>
               <h2 className="lp-section__title">Tokens avulsos, sem mensalidade.</h2>
               <p className="lp-section__subtitle">
-                Sem mensalidades. Compra tokens avulsos uma vez e usa quando quiseres.
+                Compra tokens avulsos uma vez e usa quando quiseres.
               </p>
             </div>
 
@@ -297,16 +360,14 @@ export function Landing() {
               <span>
                 Exportação de vídeo: <strong>{EXPORT_COST_TOKENS} token</strong>
               </span>
-              <span className="lp-cost-note__dot" aria-hidden="true">
-                •
-              </span>
+              <span className="lp-cost-note__dot">•</span>
               <span>
                 Exportação + envio direto para TikTok:{" "}
                 <strong>{EXPORT_AND_PUBLISH_COST_TOKENS} tokens</strong>
               </span>
             </div>
 
-            <div className="lp-pricing__grid">
+            <div className="lp-packages">
               {TOKEN_PACKAGES.map((pack) => (
                 <article
                   key={pack.slug}
@@ -337,9 +398,7 @@ export function Landing() {
 
                   <button
                     type="button"
-                    className={`lp-btn lp-btn--block ${
-                      pack.popular ? "lp-btn--light" : "lp-btn--primary"
-                    }`}
+                    className="lp-btn lp-btn--primary lp-btn--block"
                     onClick={() => setActivePackage(pack)}
                   >
                     Comprar Pack
@@ -350,7 +409,7 @@ export function Landing() {
           </div>
         </section>
 
-        <section id="faq" className="lp-section lp-section--muted">
+        <section id="faq" className="lp-section">
           <div className="lp-container">
             <div className="lp-section__head">
               <p className="lp-eyebrow">FAQ</p>
@@ -367,24 +426,13 @@ export function Landing() {
                       <button
                         type="button"
                         className="lp-faq__question"
-                        id={`faq-question-${index}`}
-                        aria-expanded={isOpen}
-                        aria-controls={`faq-answer-${index}`}
                         onClick={() => setOpenFaq(isOpen ? -1 : index)}
                       >
                         <span>{item.question}</span>
-                        <span className="lp-faq__icon" aria-hidden="true">
-                          +
-                        </span>
+                        <span className="lp-faq__icon">+</span>
                       </button>
                     </h3>
-                    <div
-                      id={`faq-answer-${index}`}
-                      className="lp-faq__answer"
-                      role="region"
-                      aria-labelledby={`faq-question-${index}`}
-                      aria-hidden={!isOpen}
-                    >
+                    <div className="lp-faq__answer">
                       <div>
                         <p>{item.answer}</p>
                       </div>
@@ -400,14 +448,13 @@ export function Landing() {
       <footer className="lp-footer">
         <div className="lp-container lp-footer__inner">
           <div className="lp-footer__brand">
-            <Link className="lp-brand" to="/" aria-label="Àudeo X — página inicial">
-              <LogoMark />
-              <span>Àudeo X</span>
+            <Link className="lp-logo" to="/">
+              ÀUDEO<span>X</span>
             </Link>
             <p>Visualizador de áudio reativo para vídeos prontos para o TikTok.</p>
           </div>
 
-          <nav className="lp-footer__links" aria-label="Links de rodapé">
+          <nav className="lp-footer__links">
             <Link to="/termos">Termos</Link>
             <Link to="/privacidade">Privacidade</Link>
             <Link to="/editor">Abrir Editor</Link>
@@ -428,31 +475,19 @@ export function Landing() {
                 if (event.target === event.currentTarget) setActivePackage(null);
               }}
             >
-              <div
-                className="lp-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="lp-modal-title"
-              >
+              <div className="lp-modal">
                 <button
                   type="button"
                   className="lp-modal__close"
                   onClick={() => setActivePackage(null)}
-                  aria-label="Fechar"
-                  autoFocus
                 >
-                  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true" focusable="false">
-                    <path
-                      d="m4 4 10 10M14 4 4 14"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                    />
+                  <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+                    <path d="m4 4 10 10M14 4 4 14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                   </svg>
                 </button>
 
                 <p className="lp-modal__eyebrow">Pagamentos em breve</p>
-                <h2 id="lp-modal-title">Pagamentos em breve</h2>
+                <h2>Pagamentos em breve</h2>
                 <p className="lp-modal__text">
                   Pagamentos em breve — os teus dados de pacote já estão preparados.
                 </p>
