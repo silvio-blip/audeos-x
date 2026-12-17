@@ -182,8 +182,8 @@ export function Landing() {
   };
 
   return (
-<div className="lp-root" ref={rootRef}>
-        <a className="lp-skip-link" href="#conteudo">
+    <div className="lp-root" ref={rootRef}>
+      <a className="lp-skip-link" href="#conteudo">
         Ir para o conteúdo
       </a>
 
