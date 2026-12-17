@@ -13,6 +13,7 @@ import { ExportSection, type AutoPublishStatus } from "../../components/Sidebar/
 import { ProfileSection, type ProfileInfo } from "../../components/Sidebar/ProfileSection";
 import { TikTokIcon } from "../../components/icons/TikTokIcon";
 import type { ExportedVideoItem } from "../../components/TikTokExport";
+import { loadLocalSettings, saveLocalSettings, sanitizeVisualState } from "../../lib/settingsStorage";
 
 const STORAGE_USER_KEY = "audeox_tiktok_user";
 const STORAGE_PROFILE_INFO_KEY = "audeox_profile_info";
@@ -144,6 +145,8 @@ export const Inicio = (): JSX.Element => {
   const clientSupabase = getSupabase();
   const { profile, savePreferences } = useProfiles();
 
+  const initialSettings = useMemo(() => loadLocalSettings(), []);
+
   const [user, setUser] = useState<AuthUser | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_USER_KEY);
@@ -155,6 +158,9 @@ export const Inicio = (): JSX.Element => {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [autoPublishTikTok, setAutoPublishTikTok] = useState<boolean>(() => {
+    if (typeof initialSettings.autoPublishTikTok === "boolean") {
+      return initialSettings.autoPublishTikTok;
+    }
     try {
       return localStorage.getItem(STORAGE_AUTO_PUB_KEY) === "1";
     } catch {
@@ -162,6 +168,9 @@ export const Inicio = (): JSX.Element => {
     }
   });
   const [publishMode, setPublishMode] = useState<"draft" | "direct">(() => {
+    if (initialSettings.publishMode === "direct" || initialSettings.publishMode === "draft") {
+      return initialSettings.publishMode;
+    }
     try {
       return localStorage.getItem(STORAGE_PUB_MODE_KEY) === "direct" ? "direct" : "draft";
     } catch {
@@ -209,10 +218,21 @@ export const Inicio = (): JSX.Element => {
   const [hasImage, setHasImage] = useState(false);
   const [loadingFile, setLoadingFile] = useState<"audio" | "image" | null>(null);
   const [fileError, setFileError] = useState<{ audio?: string; image?: string }>({});
-  const [resolution, setResolution] = useState("1080x1920");
-  const [fps, setFps] = useState(30);
-  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("expanded");
-  const [activeSection, setActiveSection] = useState<RailSectionId | null>(null);
+  const [resolution, setResolution] = useState(() => initialSettings.resolution || "1080x1920");
+  const [fps, setFps] = useState(() => initialSettings.fps || 30);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
+    const savedMode = initialSettings.sidebarMode;
+    if (savedMode === "rail" || savedMode === "expanded") return savedMode;
+    if (savedMode === "profile" && user) return "profile";
+    return "expanded";
+  });
+  const [activeSection, setActiveSection] = useState<RailSectionId | null>(() => {
+    const s = initialSettings.activeSection;
+    if (s === "files" || s === "transport" || s === "visual" || s === "frequency" || s === "export" || s === "account") {
+      return s;
+    }
+    return null;
+  });
   const [hoverSection, setHoverSection] = useState<RailSectionId | null>(null);
   const hoverTimeoutRef = useRef<number | undefined>(undefined);
   const [profileInfo, setProfileInfo] = useState<ProfileInfo>(() => {
@@ -233,9 +253,11 @@ export const Inicio = (): JSX.Element => {
     }
     return { fullName: "", email: "", phone: "", handle: "", bio: "" };
   });
-  const [colorA, setColorA] = useState("#00f5d4");
-  const [colorB, setColorB] = useState("#7b2ff7");
-  const [volume, setVolumeLocal] = useState(90);
+  const [colorA, setColorA] = useState(() => initialSettings.customColorA || "#00f5d4");
+  const [colorB, setColorB] = useState(() => initialSettings.customColorB || "#7b2ff7");
+  const [volume, setVolumeLocal] = useState(() =>
+    typeof initialSettings.volume === "number" ? initialSettings.volume : 90
+  );
 
   // Check stored TikTok token via Edge Function (tiktok_tokens é server-only;
   // o cliente nunca lê tokens diretamente)
@@ -269,44 +291,113 @@ export const Inicio = (): JSX.Element => {
     };
   }, [user, clientSupabase]);
 
-  // Apply saved preferences on profile load
+  const cloudAppliedRef = useRef<string | null>(null);
+  const localPrefsKeyRef = useRef<string>("");
+  const cloudPrefsKeyRef = useRef<string>("");
+
+  // Apply saved preferences from Supabase only when local storage is empty or cloud is newer
   useEffect(() => {
-    if (profile?.preferences && typeof profile.preferences === "object") {
-      const p = profile.preferences;
-      if (p.mode) setMode(p.mode);
-      if (p.palette) setPalette(p.palette);
-      if (p.customColorA && p.customColorB) {
-        setColorA(p.customColorA);
-        setColorB(p.customColorB);
-        setCustomColors(p.customColorA, p.customColorB);
-      }
-      if (p.sensitivity !== undefined) setSensitivity(p.sensitivity);
-      if (p.bars !== undefined) setBars(p.bars);
-      if (p.brightness !== undefined) setBrightness(p.brightness);
-      if (p.pulse !== undefined) setPulse(p.pulse);
-      if (p.centerSize !== undefined) setCenterSize(p.centerSize);
-      if (p.rotationSpeed !== undefined) setRotationSpeed(p.rotationSpeed);
-      if (p.bgDim !== undefined) setBgDim(p.bgDim);
-      if (p.particles !== undefined) setParticles(p.particles);
-      if (p.particleCount !== undefined) setParticleCount(p.particleCount);
-      if (p.particleReactivity !== undefined) setParticleReactivity(p.particleReactivity);
-      if (p.particleStyle) setParticleStyle(p.particleStyle);
-      if (p.ring !== undefined) setRing(p.ring);
-      if (p.glow !== undefined) setGlow(p.glow);
-      if (p.mirror !== undefined) setMirror(p.mirror);
-      if (p.showTimer !== undefined) setShowTimer(p.showTimer);
-      if (p.timerPosition) setTimerPosition(p.timerPosition);
-      if (p.accountInfo && typeof p.accountInfo === "object") {
-        const ai = p.accountInfo as Partial<ProfileInfo>;
-        setProfileInfo((prev) => ({
+    if (!profile?.preferences || typeof profile.preferences !== "object") return;
+    const p = profile.preferences as Record<string, any>;
+    const profileKey = `${profile.id}:${profile.updated_at || ""}`;
+    if (cloudAppliedRef.current === profileKey) return;
+    cloudAppliedRef.current = profileKey;
+
+    const localSaved = loadLocalSettings();
+    const localUpdatedAt = localSaved.updatedAt || 0;
+    const cloudUpdatedAt =
+      typeof p.settingsUpdatedAt === "number"
+        ? p.settingsUpdatedAt
+        : profile.updated_at
+          ? Date.parse(profile.updated_at) || 0
+          : 0;
+
+    if (localUpdatedAt > 0 && cloudUpdatedAt <= localUpdatedAt) {
+      return;
+    }
+
+    const vis = sanitizeVisualState(p);
+    if (vis.mode) setMode(vis.mode);
+    if (vis.palette) setPalette(vis.palette);
+    if (vis.customColorA && vis.customColorB) {
+      setColorA(vis.customColorA);
+      setColorB(vis.customColorB);
+      setCustomColors(vis.customColorA, vis.customColorB);
+    }
+    if (vis.sensitivity !== undefined) setSensitivity(vis.sensitivity);
+    if (vis.bars !== undefined) setBars(vis.bars);
+    if (vis.brightness !== undefined) setBrightness(vis.brightness);
+    if (vis.pulse !== undefined) setPulse(vis.pulse);
+    if (vis.centerSize !== undefined) setCenterSize(vis.centerSize);
+    if (vis.rotationSpeed !== undefined) setRotationSpeed(vis.rotationSpeed);
+    if (vis.bgDim !== undefined) setBgDim(vis.bgDim);
+    if (vis.particles !== undefined) setParticles(vis.particles);
+    if (vis.particleCount !== undefined) setParticleCount(vis.particleCount);
+    if (vis.particleReactivity !== undefined) setParticleReactivity(vis.particleReactivity);
+    if (vis.particleStyle) setParticleStyle(vis.particleStyle);
+    if (vis.ring !== undefined) setRing(vis.ring);
+    if (vis.glow !== undefined) setGlow(vis.glow);
+    if (vis.mirror !== undefined) setMirror(vis.mirror);
+    if (vis.showTimer !== undefined) setShowTimer(vis.showTimer);
+    if (vis.timerPosition) setTimerPosition(vis.timerPosition);
+
+    if (typeof p.resolution === "string" && /^\d+x\d+$/.test(p.resolution)) setResolution(p.resolution);
+    if (p.fps === 30 || p.fps === 60) setFps(p.fps);
+    if (typeof p.volume === "number" && Number.isFinite(p.volume)) {
+      const vol = Math.max(0, Math.min(100, Math.round(p.volume)));
+      setVolumeLocal(vol);
+      setVolume(vol / 100);
+    }
+    if (typeof p.loop === "boolean") setLoop(p.loop);
+    if (typeof p.autoPublishTikTok === "boolean") setAutoPublishTikTok(p.autoPublishTikTok);
+    if (p.publishMode === "direct" || p.publishMode === "draft") setPublishMode(p.publishMode);
+    if (p.sidebarMode === "expanded" || p.sidebarMode === "rail") setSidebarMode(p.sidebarMode);
+    if (
+      p.activeSection === null ||
+      p.activeSection === "files" ||
+      p.activeSection === "transport" ||
+      p.activeSection === "visual" ||
+      p.activeSection === "frequency" ||
+      p.activeSection === "export" ||
+      p.activeSection === "account"
+    ) {
+      setActiveSection(p.activeSection);
+    }
+
+    if (p.accountInfo && typeof p.accountInfo === "object") {
+      const ai = p.accountInfo as Partial<ProfileInfo>;
+      setProfileInfo((prev) => {
+        const nextInfo = {
           fullName: ai.fullName ?? prev.fullName,
           email: ai.email ?? prev.email,
           phone: ai.phone ?? prev.phone,
           handle: ai.handle ?? prev.handle,
           bio: ai.bio ?? prev.bio,
-        }));
-      }
+        };
+        try {
+          localStorage.setItem(STORAGE_PROFILE_INFO_KEY, JSON.stringify(nextInfo));
+        } catch {
+          /* noop */
+        }
+        return nextInfo;
+      });
     }
+
+    saveLocalSettings(
+      {
+        ...vis,
+        ...(typeof p.resolution === "string" ? { resolution: p.resolution } : {}),
+        ...(p.fps === 30 || p.fps === 60 ? { fps: p.fps } : {}),
+        ...(typeof p.volume === "number" ? { volume: Math.round(p.volume) } : {}),
+        ...(typeof p.loop === "boolean" ? { loop: p.loop } : {}),
+        ...(typeof p.autoPublishTikTok === "boolean" ? { autoPublishTikTok: p.autoPublishTikTok } : {}),
+        ...(p.publishMode === "direct" || p.publishMode === "draft" ? { publishMode: p.publishMode } : {}),
+        ...(p.sidebarMode === "expanded" || p.sidebarMode === "rail" ? { sidebarMode: p.sidebarMode } : {}),
+        ...(p.activeSection !== undefined ? { activeSection: p.activeSection } : {}),
+        updatedAt: cloudUpdatedAt || Date.now(),
+      },
+      false
+    );
   }, [
     profile,
     setMode,
@@ -328,18 +419,61 @@ export const Inicio = (): JSX.Element => {
     setMirror,
     setShowTimer,
     setTimerPosition,
+    setVolume,
+    setLoop,
   ]);
 
-  // Persist preferences when visual state or profileInfo changes (debounced inside useProfiles)
-  const prefsKeyRef = useRef<string>("");
+  // Persist all settings immediately to localStorage (works logged-in and logged-out) and sync to Supabase
   useEffect(() => {
+    const fullSettings = {
+      ...(visualState as unknown as Record<string, unknown>),
+      customColorA: colorA,
+      customColorB: colorB,
+      resolution,
+      fps,
+      volume,
+      loop: audioState.loop,
+      sidebarMode,
+      activeSection,
+      autoPublishTikTok,
+      publishMode,
+    };
+    const localKey = JSON.stringify(fullSettings);
+    if (localPrefsKeyRef.current !== "") {
+      if (localPrefsKeyRef.current !== localKey) {
+        saveLocalSettings(fullSettings, true);
+      }
+    } else if (!loadLocalSettings().updatedAt) {
+      saveLocalSettings(fullSettings, false);
+    }
+    localPrefsKeyRef.current = localKey;
+
     if (!user) return;
-    const payload = { ...(visualState as unknown as Record<string, unknown>), accountInfo: profileInfo };
-    const key = JSON.stringify(payload);
-    if (prefsKeyRef.current === key) return;
-    prefsKeyRef.current = key;
-    savePreferences(payload);
-  }, [user, visualState, profileInfo, savePreferences]);
+    const cloudPayload = {
+      ...fullSettings,
+      accountInfo: profileInfo,
+      settingsUpdatedAt: loadLocalSettings().updatedAt || Date.now(),
+    };
+    const cloudKey = JSON.stringify({ ...fullSettings, accountInfo: profileInfo });
+    if (cloudPrefsKeyRef.current === cloudKey) return;
+    cloudPrefsKeyRef.current = cloudKey;
+    savePreferences(cloudPayload);
+  }, [
+    user,
+    visualState,
+    colorA,
+    colorB,
+    resolution,
+    fps,
+    volume,
+    audioState.loop,
+    sidebarMode,
+    activeSection,
+    autoPublishTikTok,
+    publishMode,
+    profileInfo,
+    savePreferences,
+  ]);
 
   // Handle TikTok OAuth callback & session restore
   useEffect(() => {
@@ -463,21 +597,53 @@ export const Inicio = (): JSX.Element => {
         } catch {
           /* noop */
         }
-        savePreferences({ ...(visualState as unknown as Record<string, unknown>), accountInfo: nextInfo });
+        const nowTs = Date.now();
+        saveLocalSettings({ updatedAt: nowTs }, false);
+        const fullPrefs = {
+          ...(visualState as unknown as Record<string, unknown>),
+          customColorA: colorA,
+          customColorB: colorB,
+          resolution,
+          fps,
+          volume,
+          loop: audioState.loop,
+          sidebarMode,
+          activeSection,
+          autoPublishTikTok,
+          publishMode,
+          accountInfo: nextInfo,
+          settingsUpdatedAt: nowTs,
+        };
+        savePreferences(fullPrefs);
         await clientSupabase
           .from("profiles")
           .upsert(
             {
               id: user.id,
               display_name: nextInfo.fullName || user.display_name,
-              preferences: { ...(visualState as unknown as Record<string, unknown>), accountInfo: nextInfo },
-              updated_at: new Date().toISOString(),
+              preferences: fullPrefs,
+              updated_at: new Date(nowTs).toISOString(),
             },
             { onConflict: "id" }
           );
       }
     },
-    [user, visualState, savePreferences, clientSupabase]
+    [
+      user,
+      visualState,
+      colorA,
+      colorB,
+      resolution,
+      fps,
+      volume,
+      audioState.loop,
+      sidebarMode,
+      activeSection,
+      autoPublishTikTok,
+      publishMode,
+      savePreferences,
+      clientSupabase,
+    ]
   );
 
   const isRail = sidebarMode === "rail";

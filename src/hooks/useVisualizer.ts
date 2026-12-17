@@ -10,6 +10,7 @@ import {
 } from '../lib/offlineExport';
 import type { FrequencyLevels } from '../components/Sidebar/FrequencySection';
 import type { VisualStateSnapshot } from '../components/Sidebar/VisualSection';
+import { DEFAULT_VISUAL_STATE, loadLocalSettings } from '../lib/settingsStorage';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -152,28 +153,10 @@ export function useVisualizer(): VisualizerControls {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const [state, setState] = useState<VisualStateSnapshot>({
-    mode: 'circular',
-    palette: 'neon',
-    sensitivity: 1.2,
-    bars: 96,
-    brightness: 1,
-    pulse: 1,
-    centerSize: 1,
-    rotationSpeed: 1,
-    bgDim: 0.55,
-    particles: true,
-    particleCount: 160,
-    particleReactivity: 1,
-    particleStyle: 'sparks',
-    ring: true,
-    glow: true,
-    mirror: true,
-    customColorA: '#00f5d4',
-    customColorB: '#7b2ff7',
-    showTimer: true,
-    timerPosition: 'bottom',
-  });
+  const [state, setState] = useState<VisualStateSnapshot>(() => ({
+    ...DEFAULT_VISUAL_STATE,
+    ...loadLocalSettings(),
+  }));
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -209,8 +192,15 @@ export function useVisualizer(): VisualizerControls {
     setExportState((s) => ({ ...s, ...patch }));
   }, []);
 
-  const [audioState, setAudioState] = useState({ playing: false, duration: 0, loop: false });
-  const loopRef = useRef(false);
+  const initialLocalAudio = loadLocalSettings();
+  const initialLoop = Boolean(initialLocalAudio.loop);
+  const initialVol =
+    typeof initialLocalAudio.volume === 'number'
+      ? clamp(initialLocalAudio.volume / 100, 0, 1)
+      : 0.9;
+  const [audioState, setAudioState] = useState({ playing: false, duration: 0, loop: initialLoop });
+  const loopRef = useRef(initialLoop);
+  const volumeRef = useRef(initialVol);
 
   // Internal refs
   const actxRef = useRef<AudioContext | null>(null);
@@ -1966,6 +1956,8 @@ export function useVisualizer(): VisualizerControls {
       const el = new Audio();
       el.preload = 'metadata';
       el.crossOrigin = 'anonymous';
+      el.loop = loopRef.current;
+      el.volume = volumeRef.current;
       el.addEventListener('play', () => setAudioState((s) => ({ ...s, playing: true })));
       el.addEventListener('pause', () => setAudioState((s) => ({ ...s, playing: false })));
       el.addEventListener('loadedmetadata', () =>
@@ -2147,7 +2139,9 @@ export function useVisualizer(): VisualizerControls {
   }, []);
 
   const setVolume = useCallback((v: number) => {
-    if (audioRef.current) audioRef.current.volume = v;
+    const clamped = clamp(v, 0, 1);
+    volumeRef.current = clamped;
+    if (audioRef.current) audioRef.current.volume = clamped;
   }, []);
 
   const setPreviewPaused = useCallback((paused: boolean) => {
