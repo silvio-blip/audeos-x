@@ -923,11 +923,11 @@ export function Pipeline3DScene({ activeStep, onSelectStep }: Pipeline3DScenePro
       }
 
       if (nextCompact) {
-        const s = 1.18;
+        const s = THREE.MathUtils.clamp(1.52 + (width - 360) * 0.0007, 1.48, 1.68);
         layoutStationScale = s;
-        basePositions[0].set(0, 2.65, -0.2);
-        basePositions[1].set(0, -0.15, 0);
-        basePositions[2].set(0, -3.35, 0.15);
+        basePositions[0].set(0, 3.45, -0.15);
+        basePositions[1].set(0, 0.25, 0);
+        basePositions[2].set(0, -3.2, 0.15);
 
         station1.scale.setScalar(s);
         station2.scale.setScalar(s);
@@ -940,14 +940,21 @@ export function Pipeline3DScene({ activeStep, onSelectStep }: Pipeline3DScenePro
         localPort2Out.set(-1.08, 0.18, 0.18);
         localPort3In.set(-0.79, 0.18, 0.2);
 
-        anchorLocal1.set(0, 0.82, 0);
-        anchorLocal2.set(0, 1.52, 0);
-        anchorLocal3.set(0, 2.02, 0);
+        anchorLocal1.set(0, 0.85, 0);
+        anchorLocal2.set(0, 1.55, 0);
+        anchorLocal3.set(0, 2.05, 0);
 
         const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
-        const mobileZ = Math.max(12.2, 4.9 / Math.max(tanHalfFov * aspect, 0.14));
-        camera.position.set(0, 0.15, mobileZ);
-        camera.lookAt(0, -0.05, 0);
+        const halfWorldWidth = (1.25 + 0.55) * s;
+        const totalWorldHeight = (3.45 + 0.65 * s) - (-3.2 - 0.2 * s);
+        const halfWorldHeight = totalWorldHeight * 0.5 * 1.08;
+        const zFitWidth = halfWorldWidth / Math.max(tanHalfFov * aspect * 0.94, 0.1);
+        const zFitHeight = halfWorldHeight / Math.max(tanHalfFov * 0.94, 0.1);
+        const mobileZ = Math.max(zFitWidth, zFitHeight, 10.5);
+        const centerY = (3.45 + 0.3 * s + (-3.2 + 0.5 * s)) * 0.5;
+
+        camera.position.set(0, centerY, mobileZ);
+        camera.lookAt(0, centerY, 0);
       } else {
         const s = THREE.MathUtils.clamp(1.22 + (width - 768) * 0.00038, 1.22, 1.45);
         const spread = THREE.MathUtils.clamp(3.35 + (aspect - 1.5) * 1.12, 3.35, 5.1);
@@ -1233,9 +1240,15 @@ export function Pipeline3DScene({ activeStep, onSelectStep }: Pipeline3DScenePro
       const rawY = (-(_projVec.y - 1) / 2) * h;
 
       if (isCompactLayout) {
-        const clampedX = Math.min(Math.max(rawX, 138), w - 138);
-        const clampedY = Math.min(Math.max(rawY, 96), h - 24);
-        el.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        const halfCardW = Math.min(138, w * 0.44);
+        const clampedX = Math.min(Math.max(rawX, halfCardW + 12), w - halfCardW - 12);
+        if (rawY < 140) {
+          const clampedY = Math.max(rawY + 16, 12);
+          el.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) translate(-50%, 0)`;
+        } else {
+          const clampedY = Math.min(rawY - 14, h - 20);
+          el.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
       } else if (step === 3 || rawX > w * 0.68) {
         const clampedX = Math.min(Math.max(rawX, 280), w - 20);
         const clampedY = Math.min(Math.max(rawY, 96), h - 24);
@@ -1373,13 +1386,21 @@ export function Pipeline3DScene({ activeStep, onSelectStep }: Pipeline3DScenePro
       const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
 
       if (isCompactLayout) {
-        const mobileZ = Math.max(12.2, 4.9 / Math.max(tanHalfFov * camera.aspect, 0.14));
-        _vecC.set(smoothPX * 0.22 * parallaxFactor, 0.15 - smoothPY * 0.12 * parallaxFactor, mobileZ);
+        const s = layoutStationScale;
+        const halfWorldWidth = (1.25 + 0.55) * s;
+        const totalWorldHeight = (3.45 + 0.65 * s) - (-3.2 - 0.2 * s);
+        const halfWorldHeight = totalWorldHeight * 0.5 * 1.08;
+        const zFitWidth = halfWorldWidth / Math.max(tanHalfFov * camera.aspect * 0.94, 0.1);
+        const zFitHeight = halfWorldHeight / Math.max(tanHalfFov * 0.94, 0.1);
+        const mobileZ = Math.max(zFitWidth, zFitHeight, 10.5);
+        const centerY = (3.45 + 0.3 * s + (-3.2 + 0.5 * s)) * 0.5;
+
+        _vecC.set(smoothPX * 0.22 * parallaxFactor, centerY - smoothPY * 0.12 * parallaxFactor, mobileZ);
         camera.position.x = THREE.MathUtils.damp(camera.position.x, _vecC.x, 5, dt);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, _vecC.y, 5, dt);
         camera.position.z = THREE.MathUtils.damp(camera.position.z, _vecC.z, 5, dt);
         currentLook.x = THREE.MathUtils.damp(currentLook.x, 0, 5, dt);
-        currentLook.y = THREE.MathUtils.damp(currentLook.y, -0.05, 5, dt);
+        currentLook.y = THREE.MathUtils.damp(currentLook.y, centerY, 5, dt);
         currentLook.z = THREE.MathUtils.damp(currentLook.z, 0, 5, dt);
       } else {
         const halfWorldWidth = layoutSpread + 1.38 * layoutStationScale;

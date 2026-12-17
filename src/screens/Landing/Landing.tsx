@@ -96,7 +96,8 @@ const FAQ_ITEMS = [
 
 export function Landing() {
   const [activePackage, setActivePackage] = useState<TokenPackage | null>(null);
-  const [openFaq, setOpenFaq] = useState(0);
+  const [openFaq, setOpenFaq] = useState<number>(-1);
+  const [navVisible, setNavVisible] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [activePipelineStep, setActivePipelineStep] = useState<PipelineStep>(0);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -105,6 +106,64 @@ export function Landing() {
   const recursosRef = useRef<HTMLElement>(null);
   const recursosInnerRef = useRef<HTMLDivElement>(null);
   const precosRef = useRef<HTMLElement>(null);
+
+  const toggleFaq = (index: number) => {
+    setOpenFaq((prev) => (prev === index ? -1 : index));
+  };
+
+  // Smart Navbar: Hidden at initial hero screen, slides in on scroll down, slides up out of view on scroll up
+  useEffect(() => {
+    let lastScrollY = window.scrollY;
+    let ticking = false;
+
+    const handleScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(() => {
+        const currentScrollY = window.scrollY;
+        // On initial screen/hero, navbar is never visible
+        if (currentScrollY <= 80) {
+          setNavVisible(false);
+        } else if (currentScrollY > lastScrollY + 4) {
+          // Scrolling down: navbar appears
+          setNavVisible(true);
+        } else if (currentScrollY < lastScrollY - 4) {
+          // Scrolling up: navbar disappears sliding up
+          setNavVisible(false);
+        }
+        lastScrollY = currentScrollY;
+        ticking = false;
+      });
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
+
+  // Smooth scroll reveal animations throughout page
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      document.querySelectorAll(".lp-reveal").forEach((el) => {
+        el.classList.add("is-revealed");
+      });
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-revealed");
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.08, rootMargin: "0px 0px -30px 0px" }
+    );
+
+    document.querySelectorAll(".lp-reveal").forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -187,7 +246,7 @@ export function Landing() {
         Ir para o conteúdo
       </a>
 
-      <header className="lp-topbar">
+      <header className={`lp-topbar${navVisible || menuOpen ? " is-visible" : ""}`}>
         <div className="lp-topbar__inner">
           <Link className="lp-logo" to="/">
             ÀUDEO<span>X</span>
@@ -255,13 +314,12 @@ export function Landing() {
       <main id="conteudo">
         <section className="lp-hero" ref={heroRef}>
           <HeroVideoCanvas heroRef={heroRef} />
-          <div className="lp-hero__scrim" aria-hidden="true" />
 
           <div className="lp-container lp-hero__inner" ref={heroInnerRef}>
             <div className="lp-hero__copy">
-              <h1>Música vira vídeo para o TikTok.</h1>
+              <h1>Transforma som em vídeo.</h1>
               <p className="lp-hero__text">
-                Junta a música, ajusta o visual reativo e publica no TikTok.
+                Visuais sonoros reativos prontos para o TikTok.
               </p>
 
               <div className="lp-hero__actions">
@@ -281,19 +339,21 @@ export function Landing() {
         <div className="lp-content-layer">
           <section id="como-funciona" className="lp-section">
           <div className="lp-container">
-            <div className="lp-section__head">
+            <div className="lp-section__head lp-reveal">
               <h2 className="lp-section__title">Do áudio ao TikTok em três passos.</h2>
               <p className="lp-section__subtitle">
                 Sem curvas de aprendizagem e sem mensalidades.
               </p>
             </div>
 
-            <Pipeline3DScene
-              activeStep={activePipelineStep}
-              onSelectStep={setActivePipelineStep}
-            />
+            <div className="lp-reveal lp-reveal--delay-1">
+              <Pipeline3DScene
+                activeStep={activePipelineStep}
+                onSelectStep={setActivePipelineStep}
+              />
+            </div>
 
-            <ol className="lp-steps" onMouseLeave={() => setActivePipelineStep(0)}>
+            <ol className="lp-steps lp-reveal lp-reveal--delay-2" onMouseLeave={() => setActivePipelineStep(0)}>
               <li
                 className={`lp-step${activePipelineStep === 1 ? " is-active" : ""}`}
                 onMouseEnter={() => setActivePipelineStep(1)}
@@ -336,7 +396,7 @@ export function Landing() {
 
         <section id="recursos" className="lp-section lp-recursos" ref={recursosRef}>
           <div className="lp-container lp-recursos__inner" ref={recursosInnerRef}>
-            <div className="lp-section__head">
+            <div className="lp-section__head lp-reveal">
               <h2 className="lp-section__title">Feito para criar rápido.</h2>
               <p className="lp-section__subtitle">
                 Uma ferramenta focada em áudio, efeitos e publicação — sem complicação.
@@ -344,7 +404,7 @@ export function Landing() {
             </div>
 
             <ul className="lp-features">
-              <li className="lp-feature">
+              <li className="lp-feature lp-reveal lp-reveal--delay-1">
                 <span className="lp-feature__icon">
                   <FeatureIcon name="wave" />
                 </span>
@@ -356,7 +416,7 @@ export function Landing() {
                   </p>
                 </div>
               </li>
-              <li className="lp-feature">
+              <li className="lp-feature lp-reveal lp-reveal--delay-2">
                 <span className="lp-feature__icon">
                   <FeatureIcon name="export" />
                 </span>
@@ -365,7 +425,7 @@ export function Landing() {
                   <p>Fica um ficheiro pronto a partilhar, com o visual e o áudio alinhados.</p>
                 </div>
               </li>
-              <li className="lp-feature">
+              <li className="lp-feature lp-reveal lp-reveal--delay-3">
                 <span className="lp-feature__icon">
                   <FeatureIcon name="tiktok" />
                 </span>
@@ -376,7 +436,7 @@ export function Landing() {
                   </p>
                 </div>
               </li>
-              <li className="lp-feature">
+              <li className="lp-feature lp-reveal lp-reveal--delay-4">
                 <span className="lp-feature__icon">
                   <FeatureIcon name="tokens" />
                 </span>
@@ -394,14 +454,14 @@ export function Landing() {
 
         <section id="precos" className="lp-section lp-precos" ref={precosRef}>
           <div className="lp-container">
-            <div className="lp-section__head">
+            <div className="lp-section__head lp-reveal">
               <h2 className="lp-section__title">Tokens avulsos, sem mensalidade.</h2>
               <p className="lp-section__subtitle">
                 Compra tokens avulsos uma vez e usa quando quiseres.
               </p>
             </div>
 
-            <div className="lp-cost-note">
+            <div className="lp-cost-note lp-reveal lp-reveal--delay-1">
               <span>
                 Exportação de vídeo: <strong>{EXPORT_COST_TOKENS} token</strong>
               </span>
@@ -413,10 +473,10 @@ export function Landing() {
             </div>
 
             <div className="lp-packages">
-              {TOKEN_PACKAGES.map((pack) => (
+              {TOKEN_PACKAGES.map((pack, idx) => (
                 <article
                   key={pack.slug}
-                  className={`lp-package${pack.popular ? " lp-package--popular" : ""}`}
+                  className={`lp-package lp-reveal lp-reveal--delay-${(idx % 3) + 1}${pack.popular ? " lp-package--popular" : ""}`}
                 >
                   {pack.popular && <span className="lp-package__badge">Mais Popular</span>}
 
@@ -456,9 +516,12 @@ export function Landing() {
 
         <section id="faq" className="lp-section">
           <div className="lp-container">
-            <div className="lp-section__head">
+            <div className="lp-section__head lp-reveal">
               <p className="lp-eyebrow">FAQ</p>
               <h2 className="lp-section__title">Perguntas frequentes</h2>
+              <p className="lp-section__subtitle">
+                Tudo o que precisas de saber sobre tokens, exportações e a integração com o TikTok.
+              </p>
             </div>
 
             <div className="lp-faq">
@@ -466,15 +529,19 @@ export function Landing() {
                 const isOpen = openFaq === index;
 
                 return (
-                  <div key={item.question} className={`lp-faq__item${isOpen ? " is-open" : ""}`}>
+                  <div
+                    key={item.question}
+                    className={`lp-faq__item${isOpen ? " is-open" : ""}`}
+                  >
                     <h3>
                       <button
                         type="button"
                         className="lp-faq__question"
-                        onClick={() => setOpenFaq(isOpen ? -1 : index)}
+                        onClick={() => toggleFaq(index)}
+                        aria-expanded={isOpen}
                       >
                         <span>{item.question}</span>
-                        <span className="lp-faq__icon">+</span>
+                        <span className="lp-faq__icon" aria-hidden="true">+</span>
                       </button>
                     </h3>
                     <div className="lp-faq__answer">
@@ -487,31 +554,89 @@ export function Landing() {
               })}
             </div>
           </div>
-          </section>
+        </section>
 
-          <footer className="lp-footer">
-            <div className="lp-container lp-footer__inner">
-              <div className="lp-footer__brand">
+        <footer className="lp-footer" id="rodape">
+          <div className="lp-container">
+            {/* Structured Banner */}
+            <div className="lp-footer__banner lp-reveal">
+              <div className="lp-footer__banner-content">
+                <h3>Pronto para transformar o teu som em vídeo?</h3>
+                <p>Experimenta com 3 exportações gratuitas. Sem cartão de crédito nem fidelização.</p>
+              </div>
+              <div className="lp-footer__banner-action">
+                <Link className="lp-btn lp-btn--primary lp-btn--lg" to="/editor">
+                  Abrir Editor Grátis
+                </Link>
+              </div>
+            </div>
+
+            {/* Organized 4-Column Grid */}
+            <div className="lp-footer__grid lp-reveal">
+              <div className="lp-footer__col lp-footer__col--brand">
                 <Link className="lp-logo" to="/">
                   ÀUDEO<span>X</span>
                 </Link>
-                <p>Visualizador de áudio reativo para vídeos prontos para o TikTok.</p>
+                <p className="lp-footer__desc">
+                  Motor de visualização de áudio reativo com renderização acelerada por GPU para TikTok e redes sociais.
+                </p>
+                <div className="lp-footer__badge">
+                  <span className="lp-footer__badge-dot" />
+                  Sistema Online · v1.0
+                </div>
               </div>
 
-              <nav className="lp-footer__links">
-                <Link to="/termos">Termos</Link>
-                <Link to="/privacidade">Privacidade</Link>
-                <Link to="/editor">Abrir Editor</Link>
-              </nav>
+              <div className="lp-footer__col">
+                <h4 className="lp-footer__heading">Navegação</h4>
+                <ul className="lp-footer__menu">
+                  <li><a href="#conteudo">Início</a></li>
+                  <li><a href="#como-funciona">Como funciona</a></li>
+                  <li><a href="#recursos">Recursos</a></li>
+                  <li><a href="#precos">Preços & Packs</a></li>
+                  <li><a href="#faq">Perguntas Frequentes</a></li>
+                </ul>
+              </div>
+
+              <div className="lp-footer__col">
+                <h4 className="lp-footer__heading">Criadores</h4>
+                <ul className="lp-footer__menu">
+                  <li><Link to="/editor">Estúdio de Criação</Link></li>
+                  <li><a href="#precos">Comprar Tokens</a></li>
+                  <li><a href="#como-funciona">Fluxo de Exportação</a></li>
+                  <li><Link to="/editor">Integração TikTok</Link></li>
+                </ul>
+              </div>
+
+              <div className="lp-footer__col">
+                <h4 className="lp-footer__heading">Informações</h4>
+                <ul className="lp-footer__menu">
+                  <li><Link to="/termos">Termos de Serviço</Link></li>
+                  <li><Link to="/privacidade">Política de Privacidade</Link></li>
+                  <li><a href="mailto:silviok5000@gmail.com">Suporte Técnico</a></li>
+                  <li><span className="lp-footer__subinfo">WebCodecs & Canvas 2D</span></li>
+                </ul>
+              </div>
             </div>
 
-            <div className="lp-container lp-footer__bottom">
-              <span>© {new Date().getFullYear()} Àudeo X</span>
-              <span>Feito para criadores.</span>
+            {/* Bottom Bar */}
+            <div className="lp-footer__bottom">
+              <div className="lp-footer__copy">
+                <span>© {new Date().getFullYear()} Àudeo X. Todos os direitos reservados.</span>
+                <span className="lp-footer__sep">•</span>
+                <span>Feito para músicos, DJs e produtores de conteúdo.</span>
+              </div>
+              <button
+                type="button"
+                className="lp-footer__back-top"
+                onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+              >
+                Voltar ao topo ↑
+              </button>
             </div>
-          </footer>
-        </div>
-      </main>
+          </div>
+        </footer>
+      </div>
+    </main>
 
       {activePackage
         ? createPortal(

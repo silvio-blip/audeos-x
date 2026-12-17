@@ -164,7 +164,7 @@ export function HeroVideoCanvas({ heroRef }: HeroVideoCanvasProps) {
     camera.position.z = 2;
 
     const videoTexture = new THREE.VideoTexture(videoEl);
-    videoTexture.colorSpace = THREE.SRGBColorSpace;
+    videoTexture.colorSpace = THREE.NoColorSpace;
     videoTexture.minFilter = THREE.LinearFilter;
     videoTexture.magFilter = THREE.LinearFilter;
     videoTexture.generateMipmaps = false;
@@ -316,11 +316,15 @@ export function HeroVideoCanvas({ heroRef }: HeroVideoCanvasProps) {
       uniforms.uEnergy.value = THREE.MathUtils.damp(uniforms.uEnergy.value, targetEnergy, 8, dt);
 
       if (!contextLost && inViewport && videoEl.readyState >= 2) {
-        if (!canvasShown) {
-          canvasShown = true;
+        if (uniforms.uEnergy.value > 0.005) {
+          if (!canvasShown) {
+            canvasShown = true;
+          }
           canvas.style.opacity = "1";
+          renderer.render(scene, camera);
+        } else if (canvasShown) {
+          canvas.style.opacity = "0";
         }
-        renderer.render(scene, camera);
       }
 
       if (isSoftwareGl) {
@@ -369,8 +373,8 @@ export function HeroVideoCanvas({ heroRef }: HeroVideoCanvasProps) {
         preload="auto"
         aria-hidden="true"
       >
-        <source src="/video-de-fundo.webm" type="video/webm" />
-        <source src="/video-de-fundo.mp4" type="video/mp4" />
+        <source src="/video-de-fundo.webm?v=loop1" type="video/webm" />
+        <source src="/video-de-fundo.mp4?v=loop1" type="video/mp4" />
       </video>
       <div ref={mountRef} className="lp-hero__webgl-mount" aria-hidden="true" />
     </>
