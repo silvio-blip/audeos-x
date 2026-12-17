@@ -98,12 +98,50 @@ export function Landing() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.muted = true;
     void video.play().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    let frame = 0;
+    let target = 0;
+    let current = 0;
+
+    const update = () => {
+      current += (target - current) * 0.12;
+      root.style.setProperty("--lp-parallax", current.toFixed(4));
+
+      if (Math.abs(target - current) > 0.0005) {
+        frame = requestAnimationFrame(update);
+      } else {
+        frame = 0;
+      }
+    };
+
+    const syncTarget = () => {
+      const max = root.scrollHeight - root.clientHeight;
+      target = max > 0 ? Math.min(root.scrollTop / max, 1) : 0;
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+
+    root.addEventListener("scroll", syncTarget, { passive: true });
+    window.addEventListener("resize", syncTarget);
+    syncTarget();
+
+    return () => {
+      root.removeEventListener("scroll", syncTarget);
+      window.removeEventListener("resize", syncTarget);
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, []);
 
   useEffect(() => {
@@ -144,8 +182,8 @@ export function Landing() {
   };
 
   return (
-    <div className="lp-root">
-      <a className="lp-skip-link" href="#conteudo">
+<div className="lp-root" ref={rootRef}>
+        <a className="lp-skip-link" href="#conteudo">
         Ir para o conteúdo
       </a>
 
@@ -218,7 +256,7 @@ export function Landing() {
         <section className="lp-hero">
           <div className="lp-container lp-hero__inner">
             <div className="lp-hero__copy">
-              <h1>Transforma qualquer música em vídeos prontos para o TikTok.</h1>
+              <h1>Música vira vídeo para o TikTok.</h1>
               <p className="lp-hero__text">
                 Junta a música, ajusta o visual reativo e publica no TikTok.
               </p>

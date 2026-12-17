@@ -8,6 +8,7 @@
   --lp-glass-blue: rgba(224, 242, 254, 0.78);
   --lp-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
   --lp-radius: 28px;
+  --lp-parallax: 0;
 
   height: 100vh;
   height: 100dvh;
@@ -254,6 +255,7 @@
 
 .lp-hero {
   position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   min-height: 82vh;
@@ -261,7 +263,12 @@
   overflow: hidden;
 }
 
+.lp-hero__copy {
+  transform: translate3d(0, calc(var(--lp-parallax) * -18px), 0);
+}
+
 .lp-hero::before {
+  transform: translate3d(0, calc(var(--lp-parallax) * -40px), 0);
   content: "";
   position: absolute;
   top: -28%;
@@ -287,6 +294,7 @@
   border-radius: 50%;
   background: radial-gradient(circle at 40% 40%, rgba(125, 211, 252, 0.2), transparent 62%);
   pointer-events: none;
+  transform: translate3d(0, calc(var(--lp-parallax) * -40px), 0);
 }
 
 .lp-hero__inner {
@@ -352,6 +360,7 @@
   box-shadow:
     0 30px 70px rgba(15, 23, 42, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transform: translate3d(0, calc(var(--lp-parallax) * 26px), 0);
 }
 
 .lp-preview__screen {
@@ -426,6 +435,20 @@
   position: relative;
   padding: 96px 0;
   background-image: var(--lp-blobs);
+}
+
+#como-funciona {
+  position: relative;
+  z-index: 1;
+  margin-top: clamp(-180px, -16vh, -110px);
+}
+
+.lp-section__head,
+.lp-steps,
+.lp-features,
+.lp-packages,
+.lp-faq {
+  transform: translate3d(0, calc(var(--lp-parallax) * 10px), 0);
 }
 
 .lp-section__head {
@@ -1089,6 +1112,7 @@
   .lp-root *::before,
   .lp-root *::after {
     animation: none !important;
+    transform: none !important;
     transition: none !important;
   }
 }
