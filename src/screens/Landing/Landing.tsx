@@ -8,6 +8,8 @@ import {
   formatPrice,
   type TokenPackage,
 } from "../../lib/pricing";
+import { HeroVideoCanvas } from "../../components/Landing/HeroVideoCanvas";
+import { Pipeline3DScene, type PipelineStep } from "../../components/Landing/Pipeline3DScene";
 import "./landing.css";
 
 function CheckIcon() {
@@ -96,63 +98,69 @@ export function Landing() {
   const [activePackage, setActivePackage] = useState<TokenPackage | null>(null);
   const [openFaq, setOpenFaq] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [soundOn, setSoundOn] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [activePipelineStep, setActivePipelineStep] = useState<PipelineStep>(0);
   const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = true;
-    void video.play().catch(() => {});
-  }, []);
+  const heroRef = useRef<HTMLElement>(null);
+  const heroInnerRef = useRef<HTMLDivElement>(null);
+  const recursosRef = useRef<HTMLElement>(null);
+  const recursosInnerRef = useRef<HTMLDivElement>(null);
+  const precosRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
+    const heroInner = heroInnerRef.current;
+    if (!root || !heroInner) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
-    const hero = root.querySelector(".lp-hero");
-    if (!hero) return;
+    let rafId = 0;
 
-    let frame = 0;
-    let target = 0;
-    let current = 0;
+    const applyParallax = () => {
+      rafId = 0;
+      const vh = Math.max(window.innerHeight, 1);
+      const scrollY = Math.min(Math.max(window.scrollY, 0), vh);
+      const progress = scrollY / vh;
+      const translateY = -scrollY * 0.25;
+      const scale = 1 - progress * 0.04;
+      const opacity = 1 - progress * 0.65;
 
-    const update = () => {
-      current += (target - current) * 0.08;
-      root.style.setProperty("--lp-parallax", current.toFixed(4));
+      heroInner.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      heroInner.style.opacity = opacity.toFixed(3);
+      root.style.setProperty("--lp-parallax", progress.toFixed(4));
 
-      if (Math.abs(target - current) > 0.0005) {
-        frame = requestAnimationFrame(update);
-      } else {
-        frame = 0;
+      const recursos = recursosRef.current;
+      const recursosInner = recursosInnerRef.current;
+      const precos = precosRef.current;
+      if (recursos && recursosInner && precos) {
+        const recursosHeight = Math.max(recursos.offsetHeight, 1);
+        const recursosTop = recursos.getBoundingClientRect().top;
+        const precosTop = precos.getBoundingClientRect().top;
+        const covered = Math.min(
+          Math.max(recursosHeight - (precosTop - recursosTop), 0),
+          recursosHeight,
+        );
+        const recProgress = covered / recursosHeight;
+        const recTranslateY = -covered * 0.25;
+        const recScale = 1 - recProgress * 0.04;
+        const recOpacity = 1 - recProgress * 0.65;
+
+        recursosInner.style.transform = `translate3d(0, ${recTranslateY.toFixed(2)}px, 0) scale(${recScale.toFixed(4)})`;
+        recursosInner.style.opacity = recOpacity.toFixed(3);
       }
     };
 
-    const syncTarget = () => {
-      const heroRect = hero.getBoundingClientRect();
-      const viewportHeight = window.innerHeight;
-      // Parallax activates when hero starts leaving viewport
-      if (heroRect.bottom <= viewportHeight && heroRect.top < 0) {
-        const progress = Math.min(Math.abs(heroRect.top) / heroRect.height, 1);
-        target = progress;
-      } else if (heroRect.top >= 0) {
-        target = 0;
-      } else {
-        target = 1;
-      }
-      if (!frame) frame = requestAnimationFrame(update);
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(applyParallax);
     };
 
-    root.addEventListener("scroll", syncTarget, { passive: true });
-    window.addEventListener("resize", syncTarget);
-    syncTarget();
+    applyParallax();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
 
     return () => {
-      root.removeEventListener("scroll", syncTarget);
-      window.removeEventListener("resize", syncTarget);
-      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, []);
 
@@ -172,26 +180,6 @@ export function Landing() {
       document.body.style.overflow = previousOverflow;
     };
   }, [activePackage]);
-
-  const toggleSound = async () => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (soundOn) {
-      video.muted = true;
-      await video.play().catch(() => {});
-      setSoundOn(false);
-      return;
-    }
-
-    video.muted = false;
-    try {
-      await video.play();
-    } catch {
-      // O browser pode bloquear a reprodução até ao próximo gesto do utilizador.
-    }
-    setSoundOn(true);
-  };
 
   return (
     <div className="lp-root" ref={rootRef}>
@@ -265,8 +253,11 @@ export function Landing() {
       </header>
 
       <main id="conteudo">
-        <section className="lp-hero">
-          <div className="lp-container lp-hero__inner">
+        <section className="lp-hero" ref={heroRef}>
+          <HeroVideoCanvas heroRef={heroRef} />
+          <div className="lp-hero__scrim" aria-hidden="true" />
+
+          <div className="lp-container lp-hero__inner" ref={heroInnerRef}>
             <div className="lp-hero__copy">
               <h1>Música vira vídeo para o TikTok.</h1>
               <p className="lp-hero__text">
@@ -284,33 +275,11 @@ export function Landing() {
 
               <p className="lp-hero__note">3 exportações grátis para começar</p>
             </div>
-
-            <div className="lp-hero__preview">
-              <div className="lp-preview">
-                <div className="lp-preview__screen">
-                  <video
-                    ref={videoRef}
-                    className="lp-preview__video"
-                    src="/adeo-vitrine.mp4"
-                    autoPlay
-                    muted
-                    loop
-                    playsInline
-                    preload="auto"
-                  />
-                  <div className="lp-preview__top">
-                    <span className="lp-preview__handle">@audeo.x</span>
-                  </div>
-                  <button type="button" className="lp-preview__sound" onClick={toggleSound}>
-                    {soundOn ? "Silenciar" : "Ativar som"}
-                  </button>
-                </div>
-              </div>
-            </div>
           </div>
         </section>
 
-        <section id="como-funciona" className="lp-section">
+        <div className="lp-content-layer">
+          <section id="como-funciona" className="lp-section">
           <div className="lp-container">
             <div className="lp-section__head">
               <h2 className="lp-section__title">Do áudio ao TikTok em três passos.</h2>
@@ -319,28 +288,54 @@ export function Landing() {
               </p>
             </div>
 
-            <ol className="lp-steps">
-              <li className="lp-step">
-                <span className="lp-step__number">01</span>
-                <h3>Carrega a música</h3>
-                <p>Seleciona um áudio ou vídeo e o visualizador reage em tempo real.</p>
+            <Pipeline3DScene
+              activeStep={activePipelineStep}
+              onSelectStep={setActivePipelineStep}
+            />
+
+            <ol className="lp-steps" onMouseLeave={() => setActivePipelineStep(0)}>
+              <li
+                className={`lp-step${activePipelineStep === 1 ? " is-active" : ""}`}
+                onMouseEnter={() => setActivePipelineStep(1)}
+              >
+                <button
+                  type="button"
+                  className="lp-step__trigger"
+                  onClick={() => setActivePipelineStep((s) => (s === 1 ? 0 : 1))}
+                >
+                  <h3>Carrega a música</h3>
+                </button>
               </li>
-              <li className="lp-step">
-                <span className="lp-step__number">02</span>
-                <h3>Ajusta o efeito</h3>
-                <p>Escolhe estilos, cores e intensidade para o resultado ficar à tua maneira.</p>
+              <li
+                className={`lp-step${activePipelineStep === 2 ? " is-active" : ""}`}
+                onMouseEnter={() => setActivePipelineStep(2)}
+              >
+                <button
+                  type="button"
+                  className="lp-step__trigger"
+                  onClick={() => setActivePipelineStep((s) => (s === 2 ? 0 : 2))}
+                >
+                  <h3>Ajusta o efeito</h3>
+                </button>
               </li>
-              <li className="lp-step">
-                <span className="lp-step__number">03</span>
-                <h3>Exporta e publica</h3>
-                <p>Exporta o vídeo e envia para o TikTok como rascunho ou diretamente, conforme a opção.</p>
+              <li
+                className={`lp-step${activePipelineStep === 3 ? " is-active" : ""}`}
+                onMouseEnter={() => setActivePipelineStep(3)}
+              >
+                <button
+                  type="button"
+                  className="lp-step__trigger"
+                  onClick={() => setActivePipelineStep((s) => (s === 3 ? 0 : 3))}
+                >
+                  <h3>Exporta e publica</h3>
+                </button>
               </li>
             </ol>
           </div>
         </section>
 
-        <section id="recursos" className="lp-section">
-          <div className="lp-container">
+        <section id="recursos" className="lp-section lp-recursos" ref={recursosRef}>
+          <div className="lp-container lp-recursos__inner" ref={recursosInnerRef}>
             <div className="lp-section__head">
               <h2 className="lp-section__title">Feito para criar rápido.</h2>
               <p className="lp-section__subtitle">
@@ -397,7 +392,7 @@ export function Landing() {
           </div>
         </section>
 
-        <section id="precos" className="lp-section">
+        <section id="precos" className="lp-section lp-precos" ref={precosRef}>
           <div className="lp-container">
             <div className="lp-section__head">
               <h2 className="lp-section__title">Tokens avulsos, sem mensalidade.</h2>
@@ -492,30 +487,31 @@ export function Landing() {
               })}
             </div>
           </div>
-        </section>
+          </section>
+
+          <footer className="lp-footer">
+            <div className="lp-container lp-footer__inner">
+              <div className="lp-footer__brand">
+                <Link className="lp-logo" to="/">
+                  ÀUDEO<span>X</span>
+                </Link>
+                <p>Visualizador de áudio reativo para vídeos prontos para o TikTok.</p>
+              </div>
+
+              <nav className="lp-footer__links">
+                <Link to="/termos">Termos</Link>
+                <Link to="/privacidade">Privacidade</Link>
+                <Link to="/editor">Abrir Editor</Link>
+              </nav>
+            </div>
+
+            <div className="lp-container lp-footer__bottom">
+              <span>© {new Date().getFullYear()} Àudeo X</span>
+              <span>Feito para criadores.</span>
+            </div>
+          </footer>
+        </div>
       </main>
-
-      <footer className="lp-footer">
-        <div className="lp-container lp-footer__inner">
-          <div className="lp-footer__brand">
-            <Link className="lp-logo" to="/">
-              ÀUDEO<span>X</span>
-            </Link>
-            <p>Visualizador de áudio reativo para vídeos prontos para o TikTok.</p>
-          </div>
-
-          <nav className="lp-footer__links">
-            <Link to="/termos">Termos</Link>
-            <Link to="/privacidade">Privacidade</Link>
-            <Link to="/editor">Abrir Editor</Link>
-          </nav>
-        </div>
-
-        <div className="lp-container lp-footer__bottom">
-          <span>© {new Date().getFullYear()} Àudeo X</span>
-          <span>Feito para criadores.</span>
-        </div>
-      </footer>
 
       {activePackage
         ? createPortal(
