@@ -490,7 +490,7 @@ export const Inicio = (): JSX.Element => {
       console.error("[auth] callback error:", error);
       setAuthError(`Falha no login com TikTok (${error}). Tenta entrar novamente.`);
       setAuthLoading(false);
-      window.history.replaceState({}, document.title, "/");
+      window.history.replaceState({}, document.title, "/editor");
       return;
     }
 
@@ -544,7 +544,7 @@ export const Inicio = (): JSX.Element => {
             const fb = fallbackUserFromParams();
             if (fb) saveAuthUser(fb);
           }
-          window.history.replaceState({}, document.title, "/");
+          window.history.replaceState({}, document.title, "/editor");
         })
         .finally(() => setAuthLoading(false));
     } else {
