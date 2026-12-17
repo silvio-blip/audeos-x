@@ -236,10 +236,9 @@ async function initTikTokPublish(
       ? "https://open.tiktokapis.com/v2/post/publish/video/init/"
       : "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/";
 
-  const chunkPlan = videoSize && videoSize > 0
-    ? computeChunkPlan(videoSize)
-    : { chunkSize: 0, totalChunkCount: 0 };
-
+  // Não envia chunk_size nem total_chunk_count no init: o TikTok rejeita
+  // "total chunk count is invalid" para uploads únicos e em muitos casos
+  // da API v2. O upload do binário é feito depois direto no upload_url.
   const sourceInfo: Record<string, unknown> = videoUrl
     ? {
         source: "PULL_FROM_URL",
@@ -248,8 +247,6 @@ async function initTikTokPublish(
     : {
         source: "FILE_UPLOAD",
         video_size: videoSize,
-        chunk_size: chunkPlan.chunkSize,
-        total_chunk_count: chunkPlan.totalChunkCount,
       };
 
   // inbox/video/init aceita apenas source_info; video/init aceita post_info + source_info
