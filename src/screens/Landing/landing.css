@@ -82,9 +82,11 @@
   width: fit-content;
   padding: 8px 14px;
   border-radius: 999px;
-  background: var(--lp-glass-strong);
+  background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   color: #334155;
   font-size: 11px;
   font-weight: 800;
@@ -125,10 +127,12 @@
 }
 
 .lp-btn--ghost {
-  background: var(--lp-glass-strong);
+  background: rgba(255, 255, 255, 0.82);
   border-color: rgba(15, 23, 42, 0.12);
   color: var(--lp-ink);
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 .lp-btn--ghost:hover {
@@ -235,12 +239,36 @@
   pointer-events: none;
 }
 
+.lp-hero::after {
+  content: "";
+  position: absolute;
+  right: -14%;
+  bottom: -34%;
+  width: 64vw;
+  height: 64vw;
+  max-width: 860px;
+  max-height: 860px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 40%, rgba(244, 114, 182, 0.16), transparent 62%);
+  pointer-events: none;
+}
+
 .lp-hero__grid {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
   align-items: center;
   gap: 56px;
+  padding: clamp(24px, 4vw, 56px);
+  border-radius: 32px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.84), rgba(255, 255, 255, 0.62));
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    var(--lp-shadow),
+    0 40px 90px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
 }
 
 .lp-hero__copy {
@@ -388,11 +416,18 @@
 }
 
 .lp-section {
+  --lp-blobs:
+    radial-gradient(circle at 8% 12%, rgba(56, 189, 248, 0.14), transparent 34%),
+    radial-gradient(circle at 92% 18%, rgba(167, 139, 250, 0.13), transparent 32%),
+    radial-gradient(circle at 50% 92%, rgba(34, 211, 238, 0.12), transparent 38%);
   padding: 96px 0;
+  background-image: var(--lp-blobs);
 }
 
 .lp-section--muted {
-  background: linear-gradient(180deg, rgba(15, 23, 42, 0.025), rgba(15, 23, 42, 0.055));
+  background-image:
+    var(--lp-blobs),
+    linear-gradient(180deg, rgba(15, 23, 42, 0.025), rgba(15, 23, 42, 0.055));
 }
 
 .lp-section__head {
@@ -510,12 +545,14 @@
   margin: 0 auto 36px;
   padding: 14px 20px;
   border-radius: 999px;
-  background: var(--lp-glass);
+  background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow: var(--lp-shadow);
   color: var(--lp-muted);
   font-size: 13.5px;
   text-align: center;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 
 .lp-cost-note strong {
@@ -770,17 +807,25 @@
   padding: 24px;
   overflow-y: auto;
   background: rgba(15, 23, 42, 0.45);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 
 .lp-modal {
+  --lp-ink: #0f172a;
+  --lp-muted: #475569;
   position: relative;
   width: min(460px, 100%);
   padding: 36px;
   border-radius: 28px;
-  background: #ffffff;
-  box-shadow: 0 30px 80px rgba(15, 23, 42, 0.35);
+  color: var(--lp-ink);
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 30px 80px rgba(15, 23, 42, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
 }
 
 .lp-modal__close {
@@ -792,10 +837,12 @@
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: rgba(244, 246, 249, 0.9);
+  background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(15, 23, 42, 0.1);
   color: var(--lp-ink);
   cursor: pointer;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 .lp-modal__close:hover {
@@ -833,10 +880,13 @@
   margin: 20px 0;
   padding: 14px 16px;
   border-radius: 16px;
-  background: #f4f6f9;
+  background: rgba(255, 255, 255, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.9);
   color: #334155;
   font-size: 13px;
   font-weight: 700;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 .lp-modal .lp-btn {
@@ -870,7 +920,9 @@
 
   .lp-hero__grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 48px;
+    gap: 32px;
+    padding: 24px;
+    border-radius: 28px;
   }
 
   .lp-hero__copy {
