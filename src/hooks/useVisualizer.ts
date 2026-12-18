@@ -266,7 +266,7 @@ export function useVisualizer(): VisualizerControls {
   const lastTsRef = useRef<number>(performance.now());
   const dtRef = useRef<number>(SIM_H);
   const rotationRef = useRef<number>(0);
-  const levelsRef = useRef<FrequencyLevels & { sub: number }>({
+  const levelsRef = useRef<FrequencyLevels & { sub: number; subBass: number; midHigh: number; transient: number }>({
     bass: 0,
     sub: 0,
     mid: 0,
@@ -274,6 +274,9 @@ export function useVisualizer(): VisualizerControls {
     level: 0,
     beat: 0,
     ringDrive: 0,
+    subBass: 0,
+    midHigh: 0,
+    transient: 0,
   });
   const ringFastRef = useRef<number>(0);
   const beatSlowRef = useRef<number | null>(null);
@@ -307,6 +310,10 @@ export function useVisualizer(): VisualizerControls {
   const prevEnergyRef = useRef<number>(0);
   const rawEnergyRef = useRef<number>(0);
   const rawValidRef = useRef<boolean>(false);
+  const noiseFloorRef = useRef<Float32Array>(new Float32Array(1024));
+  const p95WindowRef = useRef<Float32Array>(new Float32Array(120));
+  const p95IdxRef = useRef<number>(0);
+  const autoGainRef = useRef<number>(1);
   const parCalmRef = useRef<number>(1);
   const prevSynthBeatRef = useRef<number>(0);
   const pendingHitRef = useRef<boolean>(false);
@@ -465,7 +472,7 @@ export function useVisualizer(): VisualizerControls {
       const src = actxRef.current.createMediaElementSource(audioRef.current);
       const analyser = actxRef.current.createAnalyser();
       analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.3;
+      analyser.smoothingTimeConstant = 0.5;
       const streamDest = actxRef.current.createMediaStreamDestination();
       src.connect(analyser);
       analyser.connect(actxRef.current.destination);
@@ -1559,12 +1566,16 @@ export function useVisualizer(): VisualizerControls {
     lastHitRef.current = -9;
     beatCutStartRef.current = -9;
     shineStartRef.current = -9;
-    levelsRef.current = { bass: 0, sub: 0, mid: 0, treble: 0, level: 0, beat: 0, ringDrive: 0 };
+    levelsRef.current = { bass: 0, sub: 0, mid: 0, treble: 0, level: 0, beat: 0, ringDrive: 0, subBass: 0, midHigh: 0, transient: 0 };
     barSmoothRef.current.fill(0);
     contourSmoothRef.current.fill(0);
     contourPrevRef.current.fill(0);
     ringSmoothRef.current.fill(0);
     ringPrevRef.current.fill(0);
+    noiseFloorRef.current.fill(255);
+    p95WindowRef.current.fill(0);
+    p95IdxRef.current = 0;
+    autoGainRef.current = 1;
     for (const pt of particlesRef.current) pt.active = false;
     particleCursorRef.current = 0;
     simStepRef.current = -1;
@@ -1592,6 +1603,14 @@ export function useVisualizer(): VisualizerControls {
         1
       );
       rawValidRef.current = true;
+      // Dynamic noise floor: running minimum per band, slowly decays back up to adapt
+      const nf = noiseFloorRef.current;
+      for (let k = 0; k < raw.length; k++) {
+        const rk = raw[k];
+        if (rk < nf[k]) nf[k] = rk;
+        nf[k] += (255 - nf[k]) * 0.002;
+        raw[k] = clamp(rk - nf[k], 0, 255);
+      }
     }
     const sm = smPrevRef.current;
     if (!smInitRef.current) {
@@ -1687,7 +1706,9 @@ export function useVisualizer(): VisualizerControls {
     const s = st.sensitivity;
     const tb = clamp(Math.pow(bandAverage(20, 160), 1.15) * s * 1.7, 0, 1);
     const tsub = clamp(Math.pow(bandAverage(20, 90), 1.1) * s * 1.9, 0, 1);
+    const tsubBass = clamp(Math.pow(bandAverage(20, 140), 1.1) * s * 1.9, 0, 1);
     const tm = clamp(Math.pow(bandAverage(160, 2000), 1.15) * s * 1.55, 0, 1);
+    const tmidHigh = clamp(Math.pow(bandAverage(1000, 8000), 1.15) * s * 1.5, 0, 1);
     const tt = clamp(Math.pow(bandAverage(2000, 12000), 1.15) * s * 1.5, 0, 1);
     const energy = clamp(
       Math.pow(peakBand(20, 90), 1.15) * s * 1.55 * 0.72 +
@@ -1695,30 +1716,44 @@ export function useVisualizer(): VisualizerControls {
       0,
       1
     );
-    if (beatSlowRef.current === null) beatSlowRef.current = energy;
-    beatSlowRef.current = lerp(beatSlowRef.current, energy, 1 - Math.exp(-dt * 1.6));
     beatPulseRef.current *= Math.exp(-dt * 7);
     const detEnergy = rawValidRef.current
       ? Math.max(energy, clamp(rawEnergyRef.current * s * 1.15, 0, 1))
       : energy;
-    const flux = detEnergy - beatSlowRef.current;
+
+    // Auto-gain: 95th percentile energy over ~2s window -> quiet beats reach ~0.4
+    const p95Win = p95WindowRef.current;
+    p95Win[p95IdxRef.current] = detEnergy;
+    p95IdxRef.current = (p95IdxRef.current + 1) % p95Win.length;
+    const srt = p95Win.slice().sort((a, b) => a - b);
+    const p95 = srt[Math.floor(0.95 * srt.length)] || 0.01;
+    autoGainRef.current = lerp(autoGainRef.current, 0.4 / Math.max(p95, 0.01), 1 - Math.exp(-dt * 1.0));
+    const gain = clamp(autoGainRef.current, 0.5, 6);
+
+    if (beatSlowRef.current === null) beatSlowRef.current = detEnergy;
+    beatSlowRef.current = lerp(beatSlowRef.current, detEnergy, 1 - Math.exp(-dt * 1.6));
+    const nrg = clamp(detEnergy * gain, 0, 1);
+    const flux = nrg - beatSlowRef.current;
     if (flux > 0.04) beatPulseRef.current = clamp(beatPulseRef.current + flux * 4.2, 0, 1);
-    const frameFlux = detEnergy - prevEnergyRef.current;
-    prevEnergyRef.current = detEnergy;
+    const frameFlux = nrg - prevEnergyRef.current;
+    prevEnergyRef.current = nrg;
     if ((flux > 0.045 || frameFlux > 0.035) && time - lastHitRef.current > 0.12) pendingHitRef.current = true;
     ringFastRef.current = lerp(
       ringFastRef.current,
-      detEnergy,
-      detEnergy > ringFastRef.current ? 1 - Math.exp(-dt * 90) : 1 - Math.exp(-dt * 10)
+      nrg,
+      nrg > ringFastRef.current ? 1 - Math.exp(-dt * 90) : 1 - Math.exp(-dt * 10)
     );
 
     const kUpLow = 1 - Math.exp(-dt * 90);
     const kUp = 1 - Math.exp(-dt * 30);
     const kDown = 1 - Math.exp(-dt * 10);
-    levelsRef.current.bass = lerp(levelsRef.current.bass, tb, tb > levelsRef.current.bass ? kUpLow : kDown);
-    levelsRef.current.sub = lerp(levelsRef.current.sub, tsub, tsub > levelsRef.current.sub ? kUpLow : kDown);
-    levelsRef.current.mid = lerp(levelsRef.current.mid, tm, tm > levelsRef.current.mid ? kUp : kDown);
-    levelsRef.current.treble = lerp(levelsRef.current.treble, tt, tt > levelsRef.current.treble ? kUp : kDown);
+    const g = clamp(gain, 0.5, 6);
+    levelsRef.current.bass = lerp(levelsRef.current.bass, clamp(tb * g, 0, 1), tb > levelsRef.current.bass ? kUpLow : kDown);
+    levelsRef.current.sub = lerp(levelsRef.current.sub, clamp(tsub * g, 0, 1), tsub > levelsRef.current.sub ? kUpLow : kDown);
+    levelsRef.current.subBass = lerp(levelsRef.current.subBass, clamp(tsubBass * g, 0, 1), tsubBass > levelsRef.current.subBass ? kUpLow : kDown);
+    levelsRef.current.mid = lerp(levelsRef.current.mid, clamp(tm * g, 0, 1), tm > levelsRef.current.mid ? kUp : kDown);
+    levelsRef.current.midHigh = lerp(levelsRef.current.midHigh, clamp(tmidHigh * g, 0, 1), tmidHigh > levelsRef.current.midHigh ? kUp : kDown);
+    levelsRef.current.treble = lerp(levelsRef.current.treble, clamp(tt * g, 0, 1), tt > levelsRef.current.treble ? kUp : kDown);
     levelsRef.current.level =
       levelsRef.current.bass * 0.55 + levelsRef.current.mid * 0.3 + levelsRef.current.treble * 0.15;
     levelsRef.current.beat = clamp(beatPulseRef.current, 0, 1);
@@ -1727,6 +1762,11 @@ export function useVisualizer(): VisualizerControls {
       0,
       1
     );
+    // Transient: peakBand 20-160Hz with fast attack / slow release
+    const trg = clamp(peakBand(20, 160) * g, 0, 1);
+    const kAttT = 1 - Math.exp(-dt * 120);
+    const kRelT = 1 - Math.exp(-dt * 6);
+    levelsRef.current.transient = lerp(levelsRef.current.transient, trg, trg > levelsRef.current.transient ? kAttT : kRelT);
     postStep(dt, time, mediaDt, true);
   };
 
@@ -1741,11 +1781,14 @@ export function useVisualizer(): VisualizerControls {
     beatSlowRef.current = ringFastRef.current;
     levelsRef.current.bass = tb;
     levelsRef.current.sub = tsub;
+    levelsRef.current.subBass = clamp(tsub * 1.1, 0, 1);
     levelsRef.current.mid = tm;
+    levelsRef.current.midHigh = clamp(tm * 0.9 + tt * 0.3, 0, 1);
     levelsRef.current.treble = tt;
     levelsRef.current.level = tb * 0.55 + tm * 0.3 + tt * 0.15;
     levelsRef.current.beat = beat;
     levelsRef.current.ringDrive = clamp(tsub * 0.65 + tb * 0.5, 0, 1);
+    levelsRef.current.transient = clamp(tsub * 0.8 + tb * 0.5, 0, 1);
     postStep(dt, time, dt, false);
   };
 
@@ -1798,6 +1841,8 @@ export function useVisualizer(): VisualizerControls {
 
     drawCenter(ctx, cx, cy, baseR, time, vertical);
 
+    drawTimer(ctx, W, H, time, shX, shY);
+
     ctx.restore();
 
     if (punch > 0) {
@@ -1823,8 +1868,6 @@ export function useVisualizer(): VisualizerControls {
       vignetteRef.current = { key: vkey, canvas: vc };
     }
     ctx.drawImage(vignetteRef.current.canvas, 0, 0, W, H);
-
-    drawTimer(ctx, W, H, time, shX, shY);
   };
 
   // Resync simulation fast without drawing intermediate frames and capping lookback at 5s
@@ -2231,31 +2274,6 @@ export function useVisualizer(): VisualizerControls {
         setExportState({ active: true, phase, progress: p, etaSec, error: null });
       };
 
-      const waitForQueue = (enc: any, max: number) =>
-        new Promise<void>((resolve) => {
-          let done = false;
-          const check = () => {
-            if (done) return;
-            if (cancelExportRef.current || !enc || enc.state === 'closed' || enc.encodeQueueSize <= max) {
-              done = true;
-              clearInterval(iv);
-              try {
-                enc?.removeEventListener?.('dequeue', check);
-              } catch {
-                /* noop */
-              }
-              resolve();
-            }
-          };
-          const iv = setInterval(check, 8);
-          try {
-            enc?.addEventListener?.('dequeue', check);
-          } catch {
-            /* noop */
-          }
-          check();
-        });
-
       const flushGuard = async (enc: any, ms: number) => {
         await Promise.race([
           enc.flush(),
@@ -2481,7 +2499,6 @@ export function useVisualizer(): VisualizerControls {
             });
             aEnc.encode(ad);
             ad.close();
-            if (aEnc.encodeQueueSize > 8) await waitForQueue(aEnc, 4);
             if (performance.now() - sliceAt > 12) {
               sliceAt = performance.now();
               await yieldFast();
@@ -2557,15 +2574,9 @@ export function useVisualizer(): VisualizerControls {
         const totalSteps = Math.max(1, Math.ceil((endSec - startSec) * 60));
         const progStep = Math.max(1, Math.floor(totalSteps / 100));
         let outIdx = 0;
-        let sliceStart = performance.now();
-        let lastPaintAt = sliceStart;
 
         for (let k = 0; k < totalSteps; k++) {
           if (cancelExportRef.current) throw new Error('cancelled');
-          if (vEnc.encodeQueueSize > 4) {
-            await waitForQueue(vEnc, 2);
-            sliceStart = performance.now();
-          }
 
           const t = startSec + k * SIM_H;
           dtRef.current = SIM_H;
@@ -2586,18 +2597,6 @@ export function useVisualizer(): VisualizerControls {
 
           if (k % progStep === 0) {
             setProgress('A exportar…', 0.05 + 0.9 * (k / totalSteps));
-          }
-
-          // Time-budgeted yield (max 12ms per slice) keeps weak PCs completely responsive
-          const now = performance.now();
-          if (now - sliceStart >= 12) {
-            if (now - lastPaintAt >= 120) {
-              lastPaintAt = now;
-              await yieldPaint();
-            } else {
-              await yieldFast();
-            }
-            sliceStart = performance.now();
           }
         }
 

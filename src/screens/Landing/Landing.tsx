@@ -94,12 +94,123 @@ const FAQ_ITEMS = [
   },
 ];
 
+type IntroStep = "line" | "panel" | "reveal" | "stagger" | "done";
+
+const INTRO_DURATION_MS = 4000;
+const PHASE_1_MS = 1000;
+const PHASE_2_MS = 1200;
+const PHASE_3_MS = 1000;
+const PHASE_4_MS = 800;
+
+interface IntroOverlayProps {
+  step: IntroStep;
+  progress: number;
+  staggerIndex: number;
+  onSkip: () => void;
+}
+
+function IntroOverlay({ step, progress, staggerIndex, onSkip }: IntroOverlayProps) {
+  const isLinePhase = step === "line";
+  const isRevealPhase = step === "reveal" || step === "stagger";
+
+  const lineWidth = isLinePhase ? Math.min((progress / 25) * 100, 100) : 100;
+  const revealClip = step === "reveal"
+    ? `circle(${Math.min((progress / 40) * 150, 150)}% at 50% 50%)`
+    : step === "stagger" || step === "done"
+    ? `circle(150% at 50% 50%)`
+    : `circle(0% at 50% 50%)`;
+
+  const showLinePhase = step === "line" || step === "panel";
+  const showCircularPhase = step === "panel";
+
+  return (
+    <div
+      className="lp-intro"
+      role="status"
+      aria-label="A carregar Audeo X"
+      aria-busy={step !== "done"}
+    >
+      <svg style={{ position: "absolute", width: 0, height: 0 }} aria-hidden="true">
+        <defs>
+          <linearGradient id="lp-intro-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#2563eb" />
+            <stop offset="100%" stopColor="#0ea5e9" />
+          </linearGradient>
+        </defs>
+      </svg>
+
+      <div className={`lp-intro__bg${isRevealPhase ? " lp-intro__bg--visible" : ""}`} style={{ clipPath: revealClip }} />
+
+      {/* Minimal center content - no panel/card */}
+      <div className="lp-intro__center" style={{ opacity: showLinePhase ? 1 : 0 }}>
+        {/* Phase 1: Line & Brand */}
+        <div className="lp-intro__line-wrap">
+          <div className="lp-intro__line" style={{ width: `${lineWidth}%` }} />
+          <div className="lp-intro__status">
+            <span className="lp-intro__brand">ÀUDEO<span>X</span></span>
+            <div className="lp-intro__bar" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
+              <div className="lp-intro__bar-fill" style={{ width: `${lineWidth}%` }} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Phase 2: Circular Progress (replaces panel) */}
+      <div className="lp-intro__progress-wrap" style={{ opacity: showCircularPhase ? 1 : 0 }}>
+        <svg className="lp-intro__ring" viewBox="0 0 140 140" role="img" aria-label={`Progresso ${Math.round(progress)}%`}>
+          <circle
+            className="lp-intro__ring-track"
+            cx="70"
+            cy="70"
+            r="64"
+            fill="none"
+            strokeWidth="3"
+          />
+          <circle
+            className="lp-intro__ring-fill"
+            cx="70"
+            cy="70"
+            r="64"
+            fill="none"
+            strokeWidth="3"
+            strokeDasharray="402.12"
+            strokeDashoffset={402.12 * (1 - progress / 100)}
+            strokeLinecap="round"
+            style={{ transform: "rotate(-90deg)", transformOrigin: "70px 70px" }}
+          />
+        </svg>
+        <div className="lp-intro__pct">{Math.round(progress)}%</div>
+      </div>
+
+      {/* Skip button */}
+      <button
+        type="button"
+        className="lp-intro__skip"
+        onClick={onSkip}
+        aria-label="Pular introdução"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="10 17 17 12 10 7" />
+          <line x1="17" y1="12" x2="21" y2="12" />
+        </svg>
+      </button>
+
+      {/* Hero stagger proxy */}
+      <div className="lp-intro__stagger-proxy" data-stagger={staggerIndex} aria-hidden="true" />
+    </div>
+  );
+}
+
 export function Landing() {
   const [activePackage, setActivePackage] = useState<TokenPackage | null>(null);
-  const [openFaq, setOpenFaq] = useState<number>(-1);
+  const [openFaq, setOpenFaq] = useState<number>(0);
   const [navVisible, setNavVisible] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [activePipelineStep, setActivePipelineStep] = useState<PipelineStep>(0);
+  const [introStep, setIntroStep] = useState<IntroStep>("line");
+  const [introProgress, setIntroProgress] = useState(0);
+  const [heroStaggerIndex, setHeroStaggerIndex] = useState(-1);
+  const [skipIntro, setSkipIntro] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLElement>(null);
   const heroInnerRef = useRef<HTMLDivElement>(null);
@@ -110,6 +221,95 @@ export function Landing() {
   const toggleFaq = (index: number) => {
     setOpenFaq((prev) => (prev === index ? -1 : index));
   };
+
+  // Check for force intro via URL param (stable across renders)
+  const forceIntro = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("intro");
+
+  // Intro sequence controller
+  useEffect(() => {
+    const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (prefersReduced && !forceIntro) {
+      setIntroStep("done");
+      setIntroProgress(100);
+      setHeroStaggerIndex(4);
+      return;
+    }
+
+    // Lock scroll during intro
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    let rafId: number;
+    let startTime = performance.now();
+    let phaseStart = startTime;
+
+    const stepOrder: IntroStep[] = ["line", "panel", "reveal", "stagger", "done"];
+    let currentStepIndex = 0;
+
+    const phaseDurations: Record<IntroStep, number> = {
+      line: PHASE_1_MS,
+      panel: PHASE_2_MS,
+      reveal: PHASE_3_MS,
+      stagger: PHASE_4_MS,
+      done: 0,
+    };
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const phaseElapsed = now - phaseStart;
+      const currentStep = stepOrder[currentStepIndex];
+      const phaseDuration = phaseDurations[currentStep];
+
+      if (currentStep !== "done") {
+        const phaseProgress = Math.min(phaseElapsed / phaseDuration, 1);
+        const overallProgress = ((currentStepIndex + phaseProgress) / (stepOrder.length - 1)) * 100;
+        setIntroProgress(overallProgress);
+
+        if (phaseProgress >= 1 && currentStepIndex < stepOrder.length - 1) {
+          currentStepIndex++;
+          phaseStart = now;
+          setIntroStep(stepOrder[currentStepIndex]);
+        }
+      }
+
+      // Hero stagger during stagger phase
+      if (currentStep === "stagger") {
+        const staggerProgress = phaseElapsed / phaseDuration;
+        const staggerIndex = Math.min(Math.floor(staggerProgress * 5), 4);
+        setHeroStaggerIndex(staggerIndex);
+      }
+
+      if (elapsed < INTRO_DURATION_MS) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setIntroStep("done");
+        setIntroProgress(100);
+        setHeroStaggerIndex(4);
+        document.body.style.overflow = prevOverflow;
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [skipIntro]);
+
+  // Apply hero stagger classes when intro completes
+  useEffect(() => {
+    if (introStep === "done" && heroRef.current) {
+      heroRef.current.dataset.staggerReady = "true";
+      // Trigger stagger with delays based on staggerIndex
+      const delays = [0, 100, 200, 300, 400];
+      const delay = delays[Math.min(heroStaggerIndex, 4)] || 0;
+      heroRef.current.style.setProperty("--stagger-delay", `${delay}ms`);
+    } else if (heroRef.current) {
+      heroRef.current.dataset.staggerReady = "false";
+    }
+  }, [introStep, heroStaggerIndex]);
 
   // Smart Navbar: Hidden at initial hero screen, slides in on scroll down, slides up out of view on scroll up
   useEffect(() => {
@@ -245,6 +445,15 @@ export function Landing() {
       <a className="lp-skip-link" href="#conteudo">
         Ir para o conteúdo
       </a>
+
+      {introStep !== "done" ? (
+        <IntroOverlay
+          step={introStep}
+          progress={introProgress}
+          staggerIndex={heroStaggerIndex}
+          onSkip={() => setSkipIntro(true)}
+        />
+      ) : null}
 
       <header className={`lp-topbar${navVisible || menuOpen ? " is-visible" : ""}`}>
         <div className="lp-topbar__inner">
