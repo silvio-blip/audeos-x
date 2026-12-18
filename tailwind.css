@@ -1041,3 +1041,55 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .legal-links a{color:var(--morf-muted);text-decoration:none}
 .legal-links a:hover{color:#1D4ED8;text-decoration:underline}
 .legal-links .legal-sep{opacity:.55}
+
+/* Secção Importar por Link do TikTok */
+.tiktok-link-input-wrap{display:flex;flex-direction:column;gap:8px}
+.tiktok-link-input{font:13px Karla,sans-serif;padding:10px 12px;border-radius:10px;border:1px solid var(--morf-border);background:var(--morf-input);color:var(--morf-foreground)}
+.tiktok-link-input.is-loading{opacity:.7}
+.tiktok-link-error{display:flex;align-items:center;gap:6px;font:600 11.5px Karla,sans-serif;color:#b91c1c;margin-top:6px}
+.tiktok-link-success{display:flex;align-items:center;gap:6px;font:600 11.5px Karla,sans-serif;color:#15803D;margin-top:6px}
+.tiktok-link-hint{display:flex;align-items:center;gap:6px;font:500 11px Karla,sans-serif;color:var(--morf-muted-foreground);margin-top:8px}
+
+/* Spinner de carregamento */
+.tiktok-link-spinner{animation:tiktok-link-spin 1s linear infinite}
+@keyframes tiktok-link-spin{to{transform:rotate(360deg)}}
+
+/* Botão com loading - TikTok Link */
+.tiktok-link-section .btn.is-loading,
+.tiktok-link-section .morf-button.is-loading {
+  position: relative !important;
+  overflow: hidden !important;
+  color: transparent !important;
+  background: var(--morf-muted) !important;
+}
+.tiktok-link-section .btn.is-loading .tiktok-link-spinner,
+.tiktok-link-section .morf-button.is-loading .tiktok-link-spinner {
+  color: currentColor !important;
+  opacity: 1 !important;
+}
+.tiktok-link-section .btn.is-loading span,
+.tiktok-link-section .morf-button.is-loading span {
+  opacity: 0.7 !important;
+}
+
+/* Animação de sucesso no card */
+.tiktok-link-success{animation:tiktok-link-success-pulse 0.4s ease-out}
+@keyframes tiktok-link-success-pulse{
+  0%{transform:scale(0.95);opacity:0}
+  100%{transform:scale(1);opacity:1}
+}
+
+/* Animação de erro */
+.tiktok-link-error{animation:tiktok-link-shake 0.4s ease-in-out}
+@keyframes tiktok-link-shake{
+  0%,100%{transform:translateX(0)}
+  25%{transform:translateX(-4px)}
+  75%{transform:translateX(4px)}
+}
+
+/* Título/Descrição do TikTok na exportação */
+.tiktok-title-label{display:flex;flex-direction:column;gap:4px;margin-top:10px}
+.tiktok-title-label span:first-child{font:600 11.5px Karla,sans-serif;color:var(--morf-foreground)}
+.tiktok-title-input{font:13px Karla,sans-serif;padding:8px 10px;border-radius:8px;border:1px solid var(--morf-border);background:var(--morf-input);color:var(--morf-foreground);width:100%;box-sizing:border-box}
+.tiktok-title-input:focus{outline:none;border-color:var(--morf-primary)}
+.tiktok-title-hint{font:500 10.5px Karla,sans-serif;color:var(--morf-muted-foreground)}

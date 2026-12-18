@@ -67,9 +67,12 @@ interface ExportSectionProps {
   onPublishBlob: (
     mode: "draft" | "direct",
     blob: Blob,
-    onProgress?: (phase: string, progress: number) => void
+    onProgress?: (phase: string, progress: number) => void,
+    title?: string
   ) => Promise<{ publishId?: string; status?: string; privacyUsed?: string; creatorUsername?: string; error?: string }>;
   onCheckPublishStatus?: (publishId: string) => Promise<{ status?: string; error?: string }>;
+  tiktokTitle: string;
+  onTiktokTitleChange: (v: string) => void;
 }
 
 const fmtEta = (sec: number) => {
@@ -112,6 +115,8 @@ export const ExportSection = memo<ExportSectionProps>(({
   onLoginWithTikTok,
   onPublishBlob,
   onCheckPublishStatus,
+  tiktokTitle,
+  onTiktokTitleChange,
 }) => (
   <ControlSection id="export" title="Exportar Vídeo">
     <GlassPanel ariaLabel="Exportar vídeo">
@@ -205,6 +210,19 @@ export const ExportSection = memo<ExportSectionProps>(({
                       Entra com o TikTok para ativar o envio automático assim que o download terminar.
                     </span>
                   )}
+                  <label className="tiktok-title-label">
+                    <span>Título / Descrição</span>
+                    <input
+                      type="text"
+                      placeholder="Àudeo X - Vídeo de áudio"
+                      value={tiktokTitle}
+                      onChange={(event) => onTiktokTitleChange(event.target.value)}
+                      className="tiktok-title-input"
+                    />
+                    <span className="tiktok-title-hint">
+                      Deixa em branco para usar o título automático.
+                    </span>
+                  </label>
                 </div>
               )}
             </div>

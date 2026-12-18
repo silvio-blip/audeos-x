@@ -6,6 +6,7 @@ import { getSupabase } from "../../lib/supabase";
 import { cn } from "../../components/ui/MorfControls";
 import { AuthBar, type AuthUser } from "../../components/Sidebar/AuthBar";
 import { FilesSection } from "../../components/Sidebar/FilesSection";
+import { TikTokLinkSection } from "../../components/Sidebar/TikTokLinkSection";
 import { TransportSection } from "../../components/Sidebar/TransportSection";
 import { VisualSection } from "../../components/Sidebar/VisualSection";
 import { FrequencySection } from "../../components/Sidebar/FrequencySection";
@@ -20,7 +21,7 @@ const STORAGE_PROFILE_INFO_KEY = "audeox_profile_info";
 const STORAGE_AUTO_PUB_KEY = "audeox_auto_publish";
 const STORAGE_PUB_MODE_KEY = "audeox_publish_mode";
 
-type SectionId = "files" | "transport" | "visual" | "frequency" | "export";
+type SectionId = "files" | "transport" | "visual" | "frequency" | "export" | "tiktok-link";
 type RailSectionId = SectionId | "account";
 type SidebarMode = "expanded" | "rail" | "profile";
 
@@ -52,6 +53,15 @@ const RailIcon = ({ children }: { children: React.ReactNode }) => (
 );
 
 const SECTIONS: Array<{ id: SectionId; label: string; icon: React.ReactNode }> = [
+  {
+    id: "tiktok-link",
+    label: "Link TikTok",
+    icon: (
+      <RailIcon>
+        <TikTokIcon size={16} />
+      </RailIcon>
+    ),
+  },
   {
     id: "files",
     label: "Ficheiros",
@@ -218,6 +228,10 @@ export const Inicio = (): JSX.Element => {
   const [hasImage, setHasImage] = useState(false);
   const [loadingFile, setLoadingFile] = useState<"audio" | "image" | null>(null);
   const [fileError, setFileError] = useState<{ audio?: string; image?: string }>({});
+  const [tiktokLinkLoading, setTiktokLinkLoading] = useState(false);
+  const [tiktokLinkError, setTiktokLinkError] = useState<string | null>(null);
+  const [tiktokImportedName, setTiktokImportedName] = useState<string | null>(null);
+  const [tiktokTitle, setTiktokTitle] = useState("");
   const [resolution, setResolution] = useState(() => initialSettings.resolution || "1080x1920");
   const [fps, setFps] = useState(() => initialSettings.fps || 30);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
@@ -746,6 +760,61 @@ export const Inicio = (): JSX.Element => {
     setFileMeta((c) => ({ ...c, image: undefined }));
   }, [clearImage]);
 
+  const handleTikTokImport = useCallback(
+    async (tiktokUrl: string) => {
+      setTiktokLinkLoading(true);
+      setTiktokLinkError(null);
+      setTiktokImportedName(null);
+      try {
+        const apiUrl = import.meta.env.VITE_TIKTOK_AUDIO_API_URL || "/api/tiktok-audio";
+        const res = await fetch(apiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: tiktokUrl }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const msg = data.error || `Erro ${res.status} ao importar áudio do TikTok`;
+          if (res.status === 504) {
+            throw new Error("A API do TikTok demorou demasiado a responder. Tenta novamente.");
+          }
+          if (res.status === 502) {
+            setActiveSection("files");
+            throw new Error(
+              "Não foi possível contactar o TikTok. Descarrega o vídeo manualmente e usa a secção “Ficheiros” para fazer upload."
+            );
+          }
+          if (res.status === 422) {
+            throw new Error("Não foi possível extrair o áudio deste link do TikTok. Tenta outro link.");
+          }
+          if (res.status === 400) {
+            throw new Error("Link do TikTok inválido. Verifica a URL e tenta novamente.");
+          }
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        if (blob.size === 0) {
+          throw new Error("O áudio recebido está vazio.");
+        }
+        const contentType = blob.type || "video/mp4";
+        const fileName = `tiktok-audio-${Date.now()}.${contentType.includes("webm") ? "webm" : "mp4"}`;
+        const file = new File([blob], fileName, { type: contentType });
+        setFileMeta((c) => ({ ...c, audio: { name: file.name, size: file.size } }));
+        setTiktokImportedName(file.name);
+        setFileError((c) => ({ ...c, audio: undefined }));
+        setLoadingFile("audio");
+        await loadAudio(file).finally(() => setLoadingFile((cur) => (cur === "audio" ? null : cur)));
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : "Erro ao importar áudio do TikTok";
+        setTiktokLinkError(message);
+        setTiktokLinkLoading(false);
+        return;
+      }
+      setTiktokLinkLoading(false);
+    },
+    [loadAudio]
+  );
+
   const handleColorChange = useCallback(
     (which: "a" | "b", value: string) => {
       if (visualState.palette !== "custom") setPalette("custom");
@@ -819,7 +888,8 @@ export const Inicio = (): JSX.Element => {
     async (
       mode: "draft" | "direct",
       videoBlob: Blob,
-      onProgress?: (phase: string, progress: number) => void
+      onProgress?: (phase: string, progress: number) => void,
+      title?: string
     ): Promise<{ publishId?: string; status?: string; privacyUsed?: string; creatorUsername?: string; error?: string }> => {
       if (!user) return { error: "Faça login com TikTok primeiro." };
       if (!videoBlob || videoBlob.size === 0) return { error: "O vídeo selecionado está vazio." };
@@ -886,7 +956,7 @@ export const Inicio = (): JSX.Element => {
             action: "init",
             user_id: user.id,
             publish_mode: mode,
-            title: `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`,
+            title: title || `Àudeo X - ${new Date().toLocaleDateString("pt-BR")}`,
             video_size: videoBlob.size,
             mime_type: mimeType,
           }),
@@ -1100,7 +1170,7 @@ export const Inicio = (): JSX.Element => {
       });
       const result = await publishBlobToTikTok(publishMode, item.blob, (phase) => {
         setAutoPublishStatus({ state: "sending", message: phase });
-      });
+      }, tiktokTitle);
       if (result.error) {
         setAutoPublishStatus({
           state: "error",
@@ -1149,6 +1219,14 @@ export const Inicio = (): JSX.Element => {
 
   const sectionsMap = useMemo<Record<SectionId, React.ReactNode>>(
     () => ({
+      "tiktok-link": (
+        <TikTokLinkSection
+          onImportAudio={handleTikTokImport}
+          loading={tiktokLinkLoading}
+          error={tiktokLinkError}
+          importedName={tiktokImportedName}
+        />
+      ),
       files: (
         <FilesSection
           fileMeta={fileMeta}
@@ -1216,6 +1294,8 @@ export const Inicio = (): JSX.Element => {
           onLoginWithTikTok={loginWithTikTok}
           onPublishBlob={publishBlobToTikTok}
           onCheckPublishStatus={checkTikTokPublishStatus}
+          tiktokTitle={tiktokTitle}
+          onTiktokTitleChange={setTiktokTitle}
         />
       ),
     }),
@@ -1253,6 +1333,8 @@ export const Inicio = (): JSX.Element => {
       autoPublishTikTok,
       publishMode,
       autoPublishStatus,
+      tiktokTitle,
+      setTiktokTitle,
       user,
       exportedVideos,
       selectedExportedVideo,
@@ -1267,6 +1349,7 @@ export const Inicio = (): JSX.Element => {
       loginWithTikTok,
       publishBlobToTikTok,
       checkTikTokPublishStatus,
+      handleTikTokImport,
     ]
   );
 
