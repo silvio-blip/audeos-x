@@ -1,12 +1,36 @@
 import { useEffect, useRef } from "react";
-import { IntroAudioEngine } from "../../lib/introAudio";
+import type { LandingAudioEngine } from "../../lib/introAudio";
 
 interface IntroSequenceProps {
   onComplete: () => void;
+  audioEngine: LandingAudioEngine;
 }
 
-const TOTAL_SEC = 7.2;
+const TOTAL_SEC = 7.6;
 const FOCAL_LEN = 620;
+
+interface LetterSpec {
+  char: string;
+  accent?: boolean;
+  start: number;
+  dur: number;
+  fromX: number;
+  fromY: number;
+  fromZ: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  fromScale: number;
+}
+
+const LETTER_SPECS: LetterSpec[] = [
+  { char: "Á", start: 2.0, dur: 1.04, fromX: -480, fromY: -180, fromZ: 440, rotX: 380, rotY: -540, rotZ: -115, fromScale: 1.55 },
+  { char: "U", start: 2.32, dur: 1.0, fromX: 490, fromY: 165, fromZ: -520, rotX: -410, rotY: 360, rotZ: 145, fromScale: 0.48 },
+  { char: "D", start: 2.64, dur: 1.0, fromX: -230, fromY: -380, fromZ: 310, rotX: 540, rotY: -220, rotZ: -95, fromScale: 1.38 },
+  { char: "E", start: 2.96, dur: 1.0, fromX: 270, fromY: 360, fromZ: -440, rotX: -520, rotY: 420, rotZ: 130, fromScale: 0.52 },
+  { char: "O", start: 3.28, dur: 1.02, fromX: -510, fromY: 220, fromZ: 460, rotX: 320, rotY: 620, rotZ: -185, fromScale: 1.68 },
+  { char: "X", accent: true, start: 3.64, dur: 1.12, fromX: 540, fromY: -290, fromZ: 560, rotX: -360, rotY: -720, rotZ: 360, fromScale: 1.9 },
+];
 
 interface GalaxyStar {
   x: number;
@@ -51,6 +75,13 @@ const easeInOutCubic = (x: number) => {
   const t = clamp(x, 0, 1);
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 };
+// Mola elástica com overshoot orgânico que encaixa firme no 1.0 final
+const springElastic = (t: number) => {
+  const x = clamp(t, 0, 1);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  return 1 - (1 - x) * Math.exp(-5.4 * x) * Math.cos(x * Math.PI * 3.2);
+};
 
 function makeRadialSprite(
   size: number,
@@ -72,14 +103,18 @@ function makeRadialSprite(
   return c;
 }
 
-export function IntroSequence({ onComplete }: IntroSequenceProps) {
+export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const fgCanvasRef = useRef<HTMLCanvasElement>(null);
   const brandRef = useRef<HTMLDivElement>(null);
+  const taglineRef = useRef<HTMLParagraphElement>(null);
   const glintRef = useRef<HTMLDivElement>(null);
+  const letterRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  const audioRef = useRef(audioEngine);
+  audioRef.current = audioEngine;
 
   useEffect(() => {
     const rootEl = rootRef.current;
@@ -93,19 +128,6 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
       onCompleteRef.current();
       return;
     }
-
-    const audio = new IntroAudioEngine();
-    let unlocked = false;
-    const unlockAudio = () => {
-      if (unlocked) return;
-      void audio.tryUnlock().then((ok) => {
-        if (ok) unlocked = true;
-      });
-    };
-    unlockAudio();
-    window.addEventListener("pointerdown", unlockAudio, { passive: true });
-    window.addEventListener("touchstart", unlockAudio, { passive: true });
-    window.addEventListener("keydown", unlockAudio, { passive: true });
 
     // Sprites pré-renderizados (zero shadowBlur ou ctx.filter por frame)
     const emberHotSprite = makeRadialSprite(128, [
@@ -355,30 +377,26 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
       const rawDt = Math.min(Math.max((now - prevNow) / 1000, 0.001), 0.05);
       prevNow = now;
 
-      // Gatilhos sonoros sincronizados às fases
+      // Gatilhos sonoros sutis sincronizados às fases (re-tentam na janela caso o browser desbloqueie após o 1.º gesto)
+      const audio = audioRef.current;
       if (!cueWarpStart && elapsed >= 0.04) {
-        cueWarpStart = true;
-        audio.triggerCue("warpStart");
+        if (audio.triggerCue("warpStart") || elapsed > 1.2) cueWarpStart = true;
       }
       if (!cueSlowDrop && elapsed >= 1.75) {
-        cueSlowDrop = true;
-        audio.triggerCue("slowDrop");
+        if (audio.triggerCue("slowDrop") || elapsed > 2.8) cueSlowDrop = true;
       }
-      if (!cueBrandReveal && elapsed >= 2.95) {
-        cueBrandReveal = true;
-        audio.triggerCue("brandReveal");
+      if (!cueBrandReveal && elapsed >= 2.05) {
+        if (audio.triggerCue("brandReveal") || elapsed > 3.2) cueBrandReveal = true;
       }
-      if (!cueGlint && elapsed >= 4.25) {
-        cueGlint = true;
-        audio.triggerCue("glint");
+      if (!cueGlint && elapsed >= 4.55) {
+        if (audio.triggerCue("glint") || elapsed > 5.5) cueGlint = true;
       }
-      if (!cueExitWarp && elapsed >= 5.75) {
-        cueExitWarp = true;
-        audio.triggerCue("exitWarp");
+      if (!cueExitWarp && elapsed >= 6.0) {
+        if (audio.triggerCue("exitWarp") || elapsed > 7.1) cueExitWarp = true;
       }
 
       // Curva cinematográfica de velocidade x slow-motion:
-      // 0..1.75s: hipervelocidade crescente | 1.75..5.65s: SLOW-MOTION profundo | 5.65..7.2s: hipervelocidade de saída
+      // 0..1.75s: hipervelocidade crescente | 1.75..5.95s: SLOW-MOTION profundo | 5.95..7.6s: hipervelocidade de saída
       let warpSpeed = 0.18;
       let timeScale = 1.0;
 
@@ -386,12 +404,12 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
         const p = easeInOutCubic(elapsed / 1.4);
         warpSpeed = lerp(0.45, 2.35, p);
         timeScale = lerp(0.95, 1.55, p);
-      } else if (elapsed < 5.65) {
+      } else if (elapsed < 5.95) {
         const enterSlow = easeOutExpo((elapsed - 1.75) / 0.55);
         warpSpeed = lerp(2.35, 0.11, enterSlow);
         timeScale = lerp(1.55, 0.2, enterSlow);
       } else {
-        const exitP = easeInOutCubic((elapsed - 5.65) / 1.35);
+        const exitP = easeInOutCubic((elapsed - 5.95) / 1.45);
         warpSpeed = lerp(0.11, 3.2, exitP);
         timeScale = lerp(0.2, 1.85, exitP);
       }
@@ -403,7 +421,7 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
       ptrX = lerp(ptrX, targetPtrX, 1 - Math.exp(-rawDt * 5.2));
       ptrY = lerp(ptrY, targetPtrY, 1 - Math.exp(-rawDt * 5.2));
 
-      const exitP = clamp((elapsed - 5.65) / (TOTAL_SEC - 5.65), 0, 1);
+      const exitP = clamp((elapsed - 5.95) / (TOTAL_SEC - 5.95), 0, 1);
       const exitEase = easeInOutCubic(exitP);
 
       const camZTravel = exitEase * 860;
@@ -545,26 +563,58 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
       );
 
       // ================================================================
-      // PALCO 3D HTML: Marca ÀUDEO X + Reflexo Ótico
+      // PALCO 3D HTML: Entrada individual em 3D de cada letra (mola elástica) + Reflexo Ótico
       // ================================================================
       const brandEl = brandRef.current;
       if (brandEl) {
-        const enterP = easeOutExpo((elapsed - 2.65) / 1.15);
-        const exitBrand = easeInOutCubic((elapsed - 5.55) / 0.95);
-        const rotY = (-ptrX * 10 + Math.sin(elapsed * 0.85) * 2.6).toFixed(2);
-        const rotX = (ptrY * 7.5 + (1 - enterP) * 18).toFixed(2);
+        const exitBrand = easeInOutCubic((elapsed - 5.9) / 0.95);
+        const rotY = (-ptrX * 11 + Math.sin(elapsed * 0.85) * 2.8).toFixed(2);
+        const rotX = (ptrY * 8.5 + Math.cos(elapsed * 0.72) * 1.8).toFixed(2);
         const tx = (-camX * 0.22).toFixed(1);
         const ty = (-camY * 0.22).toFixed(1);
-        const zDepth = (-260 * (1 - enterP) + exitBrand * 460).toFixed(1);
-        const brandOpacity = clamp(enterP * (1 - exitBrand), 0, 1);
+        const zDepth = (exitBrand * 480).toFixed(1);
+        const brandOpacity = clamp(1 - exitBrand, 0, 1);
 
         brandEl.style.opacity = brandOpacity.toFixed(4);
         brandEl.style.transform = `perspective(1100px) translate3d(${tx}px, ${ty}px, ${zDepth}px) rotateX(${rotX}deg) rotateY(${rotY}deg)`;
       }
 
+      // Anima cada letra isoladamente em 3D de direções distintas, girando com mola elástica até encaixar
+      const respScale = clamp(W / 1100, 0.55, 1.15);
+      for (let i = 0; i < LETTER_SPECS.length; i++) {
+        const lEl = letterRefs.current[i];
+        if (!lEl) continue;
+        const spec = LETTER_SPECS[i];
+        const rawP = clamp((elapsed - spec.start) / spec.dur, 0, 1);
+        if (rawP <= 0) {
+          lEl.style.opacity = "0";
+          continue;
+        }
+        const sp = springElastic(rawP);
+        const rem = 1 - sp;
+        const lOpacity = clamp(rawP / 0.16, 0, 1);
+        const lx = (spec.fromX * rem * respScale).toFixed(1);
+        const ly = (spec.fromY * rem * respScale).toFixed(1);
+        const lz = (spec.fromZ * rem).toFixed(1);
+        const rx = (spec.rotX * rem).toFixed(1);
+        const ry = (spec.rotY * rem).toFixed(1);
+        const rz = (spec.rotZ * rem).toFixed(1);
+        const sc = lerp(spec.fromScale, 1.0, sp).toFixed(3);
+
+        lEl.style.opacity = lOpacity.toFixed(3);
+        lEl.style.transform = `translate3d(${lx}px, ${ly}px, ${lz}px) rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg) scale(${sc})`;
+      }
+
+      const taglineEl = taglineRef.current;
+      if (taglineEl) {
+        const tagP = easeOutExpo((elapsed - 4.35) / 0.8);
+        taglineEl.style.opacity = tagP.toFixed(3);
+        taglineEl.style.transform = `translate3d(0, ${((1 - tagP) * 14).toFixed(1)}px, 0)`;
+      }
+
       const glintEl = glintRef.current;
       if (glintEl) {
-        const glintP = clamp((elapsed - 4.15) / 0.95, 0, 1);
+        const glintP = clamp((elapsed - 4.55) / 0.95, 0, 1);
         if (glintP > 0 && glintP < 1) {
           glintEl.style.opacity = Math.sin(glintP * Math.PI).toFixed(3);
           glintEl.style.transform = `translateX(${(-120 + glintP * 240).toFixed(1)}%) skewX(-18deg)`;
@@ -598,7 +648,6 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
 
       if (elapsed >= TOTAL_SEC) {
         finished = true;
-        audio.fadeOutAndClose();
         onCompleteRef.current();
         return;
       }
@@ -613,10 +662,6 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerdown", unlockAudio);
-      window.removeEventListener("touchstart", unlockAudio);
-      window.removeEventListener("keydown", unlockAudio);
-      audio.fadeOutAndClose();
     };
   }, []);
 
@@ -625,19 +670,33 @@ export function IntroSequence({ onComplete }: IntroSequenceProps) {
       ref={rootRef}
       className="lp-intro"
       role="region"
-      aria-label="Animação de apresentação do Àudeo X"
+      aria-label="Animação de apresentação do Áudeo X"
     >
       <canvas ref={bgCanvasRef} className="lp-intro__canvas" aria-hidden="true" />
 
       <div className="lp-intro__stage">
         <div ref={brandRef} className="lp-intro__brand-lockup">
           <div className="lp-intro__brand-wrap">
-            <span className="lp-intro__wordmark">
-              ÀUDEO<span>X</span>
+            <span className="lp-intro__wordmark" aria-label="ÁUDEO X">
+              {LETTER_SPECS.map((spec, idx) => (
+                <span
+                  key={spec.char}
+                  ref={(el) => {
+                    letterRefs.current[idx] = el;
+                  }}
+                  className={`lp-intro__letter${spec.accent ? " lp-intro__letter--accent" : ""}`}
+                >
+                  {spec.char}
+                </span>
+              ))}
             </span>
-            <div ref={glintRef} className="lp-intro__glint" aria-hidden="true" />
+            <div className="lp-intro__glint-mask" aria-hidden="true">
+              <div ref={glintRef} className="lp-intro__glint" />
+            </div>
           </div>
-          <p className="lp-intro__tagline">Som em movimento visual</p>
+          <p ref={taglineRef} className="lp-intro__tagline">
+            Som em movimento visual
+          </p>
         </div>
       </div>
 

@@ -10,7 +10,10 @@ import {
 } from "../../lib/pricing";
 import { HeroVideoCanvas } from "../../components/Landing/HeroVideoCanvas";
 import { IntroSequence } from "../../components/Landing/IntroSequence";
+import { LaserFlow } from "../../components/Landing/LaserFlow";
+import { PixelCard } from "../../components/Landing/PixelCard";
 import { Pipeline3DScene, type PipelineStep } from "../../components/Landing/Pipeline3DScene";
+import { LandingAudioEngine } from "../../lib/introAudio";
 import "./landing.css";
 
 function CheckIcon() {
@@ -113,10 +116,44 @@ export function Landing() {
   const recursosRef = useRef<HTMLElement>(null);
   const recursosInnerRef = useRef<HTMLDivElement>(null);
   const precosRef = useRef<HTMLElement>(null);
+  const lowerStageRef = useRef<HTMLDivElement>(null);
+  const packagesGridRef = useRef<HTMLDivElement>(null);
+  const [pricingLaserActive, setPricingLaserActive] = useState(false);
+
+  const audioEngineRef = useRef<LandingAudioEngine | null>(null);
+  if (!audioEngineRef.current) {
+    audioEngineRef.current = new LandingAudioEngine();
+  }
 
   const toggleFaq = (index: number) => {
     setOpenFaq((prev) => (prev === index ? -1 : index));
   };
+
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    engine?.start();
+    return () => {
+      engine?.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    const stageEl = lowerStageRef.current;
+    if (!stageEl) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setPricingLaserActive(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const isVisible = entries.some((entry) => entry.isIntersecting);
+        setPricingLaserActive(isVisible);
+      },
+      { rootMargin: "80px 0px 80px 0px", threshold: 0 }
+    );
+    obs.observe(stageEl);
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!showIntro) {
@@ -131,7 +168,7 @@ export function Landing() {
     };
   }, [showIntro]);
 
-  // Smart Navbar: Hidden at initial hero screen, slides in on scroll down, slides up out of view on scroll up
+  // Smart Navbar: Hidden on Hero and when scrolling down; slides into view when scrolling up
   useEffect(() => {
     let lastScrollY = window.scrollY;
     let ticking = false;
@@ -141,17 +178,18 @@ export function Landing() {
       ticking = true;
       window.requestAnimationFrame(() => {
         const currentScrollY = window.scrollY;
-        // On initial screen/hero, navbar is never visible
         if (currentScrollY <= 80) {
           setNavVisible(false);
+          lastScrollY = currentScrollY;
         } else if (currentScrollY > lastScrollY + 4) {
-          // Scrolling down: navbar appears
-          setNavVisible(true);
-        } else if (currentScrollY < lastScrollY - 4) {
-          // Scrolling up: navbar disappears sliding up
+          // Scroll para baixo: barra desaparece
           setNavVisible(false);
+          lastScrollY = currentScrollY;
+        } else if (currentScrollY < lastScrollY - 4) {
+          // Scroll para cima: barra aparece
+          setNavVisible(true);
+          lastScrollY = currentScrollY;
         }
-        lastScrollY = currentScrollY;
         ticking = false;
       });
     };
@@ -193,37 +231,49 @@ export function Landing() {
 
     let rafId = 0;
 
+    let prevHeroKey = "";
+    let prevRecKey = "";
+
     const applyParallax = () => {
       rafId = 0;
       const vh = Math.max(window.innerHeight, 1);
-      const scrollY = Math.min(Math.max(window.scrollY, 0), vh);
+      const rawScrollY = Math.max(window.scrollY, 0);
+      const scrollY = Math.min(rawScrollY, vh);
       const progress = scrollY / vh;
-      const translateY = -scrollY * 0.25;
-      const scale = 1 - progress * 0.04;
-      const opacity = 1 - progress * 0.65;
-
-      heroInner.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-      heroInner.style.opacity = opacity.toFixed(3);
-      root.style.setProperty("--lp-parallax", progress.toFixed(4));
+      const heroKey = progress >= 1 ? "done" : scrollY.toFixed(1);
+      if (heroKey !== prevHeroKey) {
+        prevHeroKey = heroKey;
+        const translateY = -scrollY * 0.25;
+        const scale = 1 - progress * 0.04;
+        const opacity = 1 - progress * 0.65;
+        heroInner.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+        heroInner.style.opacity = opacity.toFixed(3);
+        root.style.setProperty("--lp-parallax", progress.toFixed(4));
+      }
 
       const recursos = recursosRef.current;
       const recursosInner = recursosInnerRef.current;
       const precos = precosRef.current;
       if (recursos && recursosInner && precos) {
-        const recursosHeight = Math.max(recursos.offsetHeight, 1);
-        const recursosTop = recursos.getBoundingClientRect().top;
-        const precosTop = precos.getBoundingClientRect().top;
-        const covered = Math.min(
-          Math.max(recursosHeight - (precosTop - recursosTop), 0),
-          recursosHeight,
-        );
-        const recProgress = covered / recursosHeight;
-        const recTranslateY = -covered * 0.25;
-        const recScale = 1 - recProgress * 0.04;
-        const recOpacity = 1 - recProgress * 0.65;
-
-        recursosInner.style.transform = `translate3d(0, ${recTranslateY.toFixed(2)}px, 0) scale(${recScale.toFixed(4)})`;
-        recursosInner.style.opacity = recOpacity.toFixed(3);
+        if (rawScrollY < vh * 3.5) {
+          const recursosHeight = Math.max(recursos.offsetHeight, 1);
+          const recursosTop = recursos.getBoundingClientRect().top;
+          const precosTop = precos.getBoundingClientRect().top;
+          const covered = Math.min(
+            Math.max(recursosHeight - (precosTop - recursosTop), 0),
+            recursosHeight,
+          );
+          const recProgress = covered / recursosHeight;
+          const recKey = recProgress >= 1 ? "done" : recProgress <= 0 ? "top" : covered.toFixed(1);
+          if (recKey !== prevRecKey) {
+            prevRecKey = recKey;
+            const recTranslateY = -covered * 0.25;
+            const recScale = 1 - recProgress * 0.04;
+            const recOpacity = 1 - recProgress * 0.65;
+            recursosInner.style.transform = `translate3d(0, ${recTranslateY.toFixed(2)}px, 0) scale(${recScale.toFixed(4)})`;
+            recursosInner.style.opacity = recOpacity.toFixed(3);
+          }
+        }
       }
     };
 
@@ -266,12 +316,17 @@ export function Landing() {
         Ir para o conteúdo
       </a>
 
-      {showIntro ? <IntroSequence onComplete={() => setShowIntro(false)} /> : null}
+      {showIntro && audioEngineRef.current ? (
+        <IntroSequence
+          audioEngine={audioEngineRef.current}
+          onComplete={() => setShowIntro(false)}
+        />
+      ) : null}
 
       <header className={`lp-topbar${navVisible || menuOpen ? " is-visible" : ""}`}>
         <div className="lp-topbar__inner">
           <Link className="lp-logo" to="/">
-            ÀUDEO<span>X</span>
+            ÁUDEO<span>X</span>
           </Link>
 
           <nav className="lp-nav">
@@ -474,67 +529,143 @@ export function Landing() {
           </div>
         </section>
 
-        <section id="precos" className="lp-section lp-precos" ref={precosRef}>
-          <div className="lp-container">
-            <div className="lp-section__head lp-reveal">
-              <h2 className="lp-section__title">Tokens avulsos, sem mensalidade.</h2>
-              <p className="lp-section__subtitle">
-                Compra tokens avulsos uma vez e usa quando quiseres.
-              </p>
-            </div>
-
-            <div className="lp-cost-note lp-reveal lp-reveal--delay-1">
-              <span>
-                Exportação de vídeo: <strong>{EXPORT_COST_TOKENS} token</strong>
-              </span>
-              <span className="lp-cost-note__dot">•</span>
-              <span>
-                Exportação + envio direto para TikTok:{" "}
-                <strong>{EXPORT_AND_PUBLISH_COST_TOKENS} tokens</strong>
-              </span>
-            </div>
-
-            <div className="lp-packages">
-              {TOKEN_PACKAGES.map((pack, idx) => (
-                <article
-                  key={pack.slug}
-                  className={`lp-package lp-reveal lp-reveal--delay-${(idx % 3) + 1}${pack.popular ? " lp-package--popular" : ""}`}
-                >
-                  {pack.popular && <span className="lp-package__badge">Mais Popular</span>}
-
-                  <h3>{pack.name}</h3>
-                  <p className="lp-package__tokens">{pack.tokens} tokens</p>
-                  <p className="lp-package__price">
-                    {formatPrice(pack.priceCents, pack.currency)}
-                  </p>
-
-                  <ul className="lp-package__features">
-                    <li>
-                      <CheckIcon />
-                      Exportações de vídeo
-                    </li>
-                    <li>
-                      <CheckIcon />
-                      Envio direto para o TikTok
-                    </li>
-                    <li>
-                      <CheckIcon />
-                      Saldo guardado na conta
-                    </li>
-                  </ul>
-
-                  <button
-                    type="button"
-                    className="lp-btn lp-btn--primary lp-btn--block"
-                    onClick={() => setActivePackage(pack)}
-                  >
-                    Comprar Pack
-                  </button>
-                </article>
-              ))}
-            </div>
+        <div className="lp-lower-stage" ref={lowerStageRef}>
+          <div
+            className={`lp-lower-laser-fx${pricingLaserActive ? "" : " is-inactive"}`}
+            aria-hidden="true"
+          >
+            <LaserFlow
+              surfaceRef={packagesGridRef}
+              active={pricingLaserActive}
+              cascade
+              beamPosition={0.5}
+              color="#3847ff"
+              intensity={1.75}
+              beamWidth={1.55}
+              flare={1.65}
+              spread={2.35}
+              spill={1.25}
+              fog={0}
+              dust={0}
+              streaks={1.15}
+              dots={0}
+              pulse={1.3}
+              speed={1.4}
+              seed={3}
+              mouseInteraction={false}
+              dpr={0.65}
+              intro
+              theme="light"
+            />
           </div>
-        </section>
+
+          <section id="precos" className="lp-section lp-precos" ref={precosRef}>
+            <div className="lp-container">
+              <div className="lp-section__head lp-reveal">
+                <h2 className="lp-section__title">Tokens avulsos, sem mensalidade.</h2>
+                <p className="lp-section__subtitle">
+                  Compra tokens avulsos uma vez e usa quando quiseres.
+                </p>
+              </div>
+
+              <div className="lp-cost-note lp-reveal lp-reveal--delay-1">
+                <span>
+                  Exportação de vídeo: <strong>{EXPORT_COST_TOKENS} token</strong>
+                </span>
+                <span className="lp-cost-note__dot">•</span>
+                <span>
+                  Exportação + envio direto para TikTok:{" "}
+                  <strong>{EXPORT_AND_PUBLISH_COST_TOKENS} tokens</strong>
+                </span>
+              </div>
+
+              <div className="lp-packages" ref={packagesGridRef}>
+                {TOKEN_PACKAGES.map((pack, idx) => (
+                  <article
+                    key={pack.slug}
+                    className={`lp-package lp-reveal lp-reveal--delay-${(idx % 3) + 1}${pack.popular ? " lp-package--popular" : ""}`}
+                  >
+                    {pack.popular && (
+                      <span className="lp-package__badge">
+                        {pack.badgeLabel ?? "Mais Popular"}
+                      </span>
+                    )}
+
+                    <PixelCard
+                      className={`lp-package__card${pack.popular ? " lp-package__card--popular" : ""}`}
+                      colors={
+                        pack.popular
+                          ? ["#3847ff", "#2563eb", "#38bdf8", "#7dd3fc"]
+                          : ["#38bdf8", "#2563eb", "#93c5fd", "#1d4ed8"]
+                      }
+                      glowColor={pack.popular ? "#2563eb" : "#38bdf8"}
+                      shape="square"
+                      origin="center"
+                      gap={8}
+                      pixelSize={pack.popular ? 2.6 : 2.2}
+                      speed={pack.popular ? 38 : 30}
+                      revealDuration={600}
+                      spotlight={pack.popular ? 0.65 : 0.45}
+                      glow={pack.popular ? 0.65 : 0.45}
+                      opacity={pack.popular ? 0.48 : 0.28}
+                      fade={pack.popular ? 0.46 : 0.56}
+                      trigger="hover"
+                      radius={28}
+                      clickPulse
+                      intro
+                      introDelay={idx * 140}
+                      noFocus
+                      theme="light"
+                    >
+                      <div className="lp-package__head">
+                        <p className="lp-package__audience">{pack.audience}</p>
+                        <h3>{pack.name}</h3>
+                        <div className="lp-package__meta">
+                          <span className="lp-package__tokens">{pack.tokens} tokens</span>
+                          <span className="lp-package__unit">{pack.unitPriceLabel}</span>
+                          {pack.savingsLabel ? (
+                            <span className="lp-package__savings">{pack.savingsLabel}</span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="lp-package__price-row">
+                        <p className="lp-package__price">
+                          {formatPrice(pack.priceCents, pack.currency)}
+                        </p>
+                        <span className="lp-package__billing">pagamento único</span>
+                      </div>
+
+                      <div className="lp-package__divider" aria-hidden="true" />
+
+                      <ul className="lp-package__features">
+                        {pack.features.map((feat) => (
+                          <li
+                            key={feat.text}
+                            className={feat.accent ? "is-accent" : undefined}
+                          >
+                            <span className="lp-package__check">
+                              <CheckIcon />
+                            </span>
+                            <span>{feat.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+
+                      <button
+                        type="button"
+                        className={`lp-btn lp-btn--block ${pack.popular ? "lp-btn--pack-featured" : "lp-btn--pack-secondary"}`}
+                        onClick={() => setActivePackage(pack)}
+                      >
+                        <span className="lp-btn__label">{pack.ctaLabel}</span>
+                        <span className="lp-btn__arrow" aria-hidden="true">→</span>
+                      </button>
+                    </PixelCard>
+                  </article>
+                ))}
+              </div>
+            </div>
+          </section>
 
         <section id="faq" className="lp-section">
           <div className="lp-container">
@@ -597,7 +728,7 @@ export function Landing() {
             <div className="lp-footer__grid lp-reveal">
               <div className="lp-footer__col lp-footer__col--brand">
                 <Link className="lp-logo" to="/">
-                  ÀUDEO<span>X</span>
+                  ÁUDEO<span>X</span>
                 </Link>
                 <p className="lp-footer__desc">
                   Motor de visualização de áudio reativo com renderização acelerada por GPU para TikTok e redes sociais.
@@ -643,7 +774,7 @@ export function Landing() {
             {/* Bottom Bar */}
             <div className="lp-footer__bottom">
               <div className="lp-footer__copy">
-                <span>© {new Date().getFullYear()} Àudeo X. Todos os direitos reservados.</span>
+                <span>© {new Date().getFullYear()} Áudeo X. Todos os direitos reservados.</span>
                 <span className="lp-footer__sep">•</span>
                 <span>Feito para músicos, DJs e produtores de conteúdo.</span>
               </div>
@@ -657,6 +788,7 @@ export function Landing() {
             </div>
           </div>
         </footer>
+        </div>
       </div>
     </main>
 
