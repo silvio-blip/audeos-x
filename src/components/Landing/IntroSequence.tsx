@@ -38,7 +38,7 @@ interface GalaxyStar {
   z: number;
   vz: number;
   size: number;
-  kind: number; // 0 = branco/azulado, 1 = ciano, 2 = âmbar quente
+  kind: number; // 0 = azul cobalto, 1 = ciano vivo, 2 = índigo elétrico
   twinklePhase: number;
 }
 
@@ -47,11 +47,11 @@ interface NebulaCloud {
   radius: number;
   z: number;
   size: number;
-  warm: boolean;
+  indigo: boolean;
   alpha: number;
 }
 
-interface FireEmber {
+interface LightOrb {
   x: number;
   y: number;
   z: number;
@@ -64,7 +64,7 @@ interface FireEmber {
   curlAmp: number;
   rot: number;
   vRot: number;
-  palette: number; // 0 = brasa dourada-quente, 1 = laranja fogo, 2 = rubi/brasa profunda
+  palette: number; // 0 = ciano luminoso, 1 = azul cobalto, 2 = índigo elétrico
   alphaScale: number;
 }
 
@@ -129,41 +129,41 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       return;
     }
 
-    // Sprites pré-renderizados (zero shadowBlur ou ctx.filter por frame)
-    const emberHotSprite = makeRadialSprite(128, [
-      [0, "rgba(255, 252, 232, 0.98)"],
-      [0.16, "rgba(255, 206, 92, 0.92)"],
-      [0.42, "rgba(249, 115, 22, 0.56)"],
-      [0.72, "rgba(185, 28, 28, 0.18)"],
-      [1, "rgba(127, 29, 29, 0)"],
+    // Sprites pré-renderizados na paleta Áudeo X (ciano, azul cobalto e índigo elétrico)
+    const orbCyanSprite = makeRadialSprite(128, [
+      [0, "rgba(255, 255, 255, 0.96)"],
+      [0.2, "rgba(125, 211, 252, 0.88)"],
+      [0.48, "rgba(56, 189, 248, 0.44)"],
+      [0.78, "rgba(37, 99, 235, 0.14)"],
+      [1, "rgba(37, 99, 235, 0)"],
     ]);
-    const emberOrangeSprite = makeRadialSprite(128, [
-      [0, "rgba(255, 236, 178, 0.94)"],
-      [0.24, "rgba(251, 146, 60, 0.82)"],
-      [0.54, "rgba(234, 88, 12, 0.42)"],
-      [0.82, "rgba(154, 52, 18, 0.12)"],
-      [1, "rgba(124, 45, 18, 0)"],
+    const orbCobaltSprite = makeRadialSprite(128, [
+      [0, "rgba(224, 242, 254, 0.95)"],
+      [0.24, "rgba(59, 130, 246, 0.74)"],
+      [0.54, "rgba(37, 99, 235, 0.36)"],
+      [0.84, "rgba(29, 78, 216, 0.1)"],
+      [1, "rgba(29, 78, 216, 0)"],
     ]);
-    const emberDeepSprite = makeRadialSprite(128, [
-      [0, "rgba(254, 215, 170, 0.88)"],
-      [0.25, "rgba(239, 68, 68, 0.68)"],
-      [0.58, "rgba(185, 28, 28, 0.32)"],
-      [1, "rgba(69, 10, 10, 0)"],
+    const orbIndigoSprite = makeRadialSprite(128, [
+      [0, "rgba(238, 242, 255, 0.92)"],
+      [0.24, "rgba(129, 140, 248, 0.68)"],
+      [0.56, "rgba(56, 71, 255, 0.32)"],
+      [1, "rgba(56, 71, 255, 0)"],
     ]);
-    const nebulaWarmSprite = makeRadialSprite(128, [
-      [0, "rgba(251, 146, 60, 0.32)"],
-      [0.4, "rgba(194, 65, 12, 0.16)"],
-      [0.75, "rgba(88, 28, 135, 0.08)"],
-      [1, "rgba(2, 4, 10, 0)"],
+    const nebulaCyanSprite = makeRadialSprite(128, [
+      [0, "rgba(56, 189, 248, 0.22)"],
+      [0.4, "rgba(37, 99, 235, 0.12)"],
+      [0.75, "rgba(125, 211, 252, 0.05)"],
+      [1, "rgba(238, 244, 250, 0)"],
     ]);
-    const nebulaCoolSprite = makeRadialSprite(128, [
-      [0, "rgba(56, 189, 248, 0.28)"],
-      [0.42, "rgba(37, 99, 235, 0.16)"],
-      [0.78, "rgba(49, 46, 129, 0.08)"],
-      [1, "rgba(2, 4, 10, 0)"],
+    const nebulaIndigoSprite = makeRadialSprite(128, [
+      [0, "rgba(56, 71, 255, 0.18)"],
+      [0.42, "rgba(167, 139, 250, 0.11)"],
+      [0.78, "rgba(56, 189, 248, 0.05)"],
+      [1, "rgba(238, 244, 250, 0)"],
     ]);
 
-    // 1) Estrelas da galáxia + fluxo de velocidade 3D
+    // 1) Partículas estelares da espiral + fluxo de velocidade 3D
     const stars: GalaxyStar[] = Array.from({ length: 280 }, (_, idx) => {
       const arm = idx % 3;
       const t = (idx / 280) * Math.PI * 5.2;
@@ -182,7 +182,7 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       };
     });
 
-    // 2) Nuvens volumétricas de nebulosa espiral
+    // 2) Nuvens atmosféricas ciano/índigo em espiral
     const nebulas: NebulaCloud[] = Array.from({ length: 22 }, (_, idx) => {
       const arm = idx % 2;
       return {
@@ -190,18 +190,18 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
         radius: 120 + (idx / 22) * 580,
         z: 240 + (idx % 6) * 190,
         size: 320 + (idx % 5) * 110,
-        warm: idx % 3 === 0,
-        alpha: 0.36 + (idx % 4) * 0.08,
+        indigo: idx % 3 === 0,
+        alpha: 0.45 + (idx % 4) * 0.09,
       };
     });
 
-    // 3) Brasas de fogo em profundidade média (atrás do logótipo)
-    const bgEmbers: FireEmber[] = Array.from({ length: 125 }, (_, idx) => ({
+    // 3) Orbes luminosos em profundidade média (atrás do logótipo ÁUDEO X)
+    const bgOrbs: LightOrb[] = Array.from({ length: 125 }, (_, idx) => ({
       x: (((idx * 197) % 1800) - 900) * 1.15,
       y: (((idx * 131) % 1200) - 600) * 1.15,
       z: 70 + ((idx * 61) % 1180),
       vx: (((idx * 29) % 60) - 30) * 1.4,
-      vy: -(95 + (idx % 8) * 32), // sobem como faúlhas de fogueira
+      vy: -(95 + (idx % 8) * 32),
       vz: 145 + (idx % 6) * 42,
       size: 16 + (idx % 7) * 9,
       phase: idx * 0.93,
@@ -210,25 +210,25 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       rot: (idx * 0.5) % (Math.PI * 2),
       vRot: ((idx % 2 === 0 ? 1 : -1) * (0.4 + (idx % 4) * 0.2)),
       palette: idx % 3,
-      alphaScale: 0.65 + (idx % 4) * 0.09,
+      alphaScale: 0.58 + (idx % 4) * 0.09,
     }));
 
-    // 4) Partículas GIGANTES de fogo em primeiro plano (passam bem perto da lente em slow-motion)
-    const fgEmbers: FireEmber[] = Array.from({ length: 28 }, (_, idx) => ({
+    // 4) Partículas bokeh em primeiro plano (passam perto da lente em slow-motion)
+    const fgOrbs: LightOrb[] = Array.from({ length: 28 }, (_, idx) => ({
       x: (((idx * 263) % 1400) - 700) * 1.05,
       y: (((idx * 179) % 980) - 440) * 1.15,
-      z: -320 + ((idx * 43) % 520), // muito próximas da câmara
+      z: -320 + ((idx * 43) % 520),
       vx: (((idx * 37) % 80) - 40) * 1.6,
       vy: -(110 + (idx % 6) * 36),
       vz: 185 + (idx % 5) * 44,
-      size: 92 + (idx % 6) * 44, // partículas gigantes na tela
+      size: 92 + (idx % 6) * 44,
       phase: idx * 1.37,
       curlFreq: 0.85 + (idx % 4) * 0.35,
       curlAmp: 58 + (idx % 5) * 20,
       rot: (idx * 0.8) % (Math.PI * 2),
       vRot: ((idx % 2 === 0 ? 1 : -1) * (0.35 + (idx % 3) * 0.2)),
       palette: idx % 3,
-      alphaScale: 0.52 + (idx % 4) * 0.11,
+      alphaScale: 0.38 + (idx % 4) * 0.08,
     }));
 
     let targetPtrX = 0;
@@ -271,9 +271,9 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
     let cueGlint = false;
     let cueExitWarp = false;
 
-    const drawEmberLayer = (
+    const drawOrbLayer = (
       ctx: CanvasRenderingContext2D,
-      list: FireEmber[],
+      list: LightOrb[],
       simDt: number,
       elapsed: number,
       camX: number,
@@ -290,7 +290,7 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       globalFade: number
     ) => {
       ctx.save();
-      ctx.globalCompositeOperation = "lighter";
+      ctx.globalCompositeOperation = "source-over";
       for (let i = 0; i < list.length; i++) {
         const e = list[i];
         const curlX = Math.sin(elapsed * e.curlFreq + e.phase) * e.curlAmp;
@@ -333,19 +333,18 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
           clamp((zWrapMin + zWrapSpan - zRel) / 260, 0, 1) *
           clamp((zRel + FOCAL_LEN * 0.72) / 140, 0, 1);
         const flicker = 0.84 + 0.16 * Math.sin(elapsed * 7.5 + e.phase);
-        const alpha = clamp(depthVisibility * e.alphaScale * flicker * globalFade, 0, 0.92);
+        const alpha = clamp(depthVisibility * e.alphaScale * flicker * globalFade, 0, 0.88);
         if (alpha <= 0.01) continue;
 
         const sprite =
           e.palette === 0
-            ? emberHotSprite
+            ? orbCyanSprite
             : e.palette === 1
-            ? emberOrangeSprite
-            : emberDeepSprite;
+            ? orbCobaltSprite
+            : orbIndigoSprite;
 
         ctx.globalAlpha = alpha;
 
-        // Durante hipervelocidade alonga a brasa na direção radial; em slow-motion mantém forma orgânica de fogo
         if (warpSpeed > 0.45 && !isForeground) {
           const prevSc = FOCAL_LEN / (FOCAL_LEN + zRel + e.vz * warpSpeed * 0.05);
           const px = cx + (e.x - camX * par) * prevSc;
@@ -359,7 +358,6 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
           ctx.drawImage(sprite, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
           ctx.restore();
         } else {
-          // Leve alongamento orgânico de brasa/chama subindo em slow-motion
           ctx.save();
           ctx.translate(sx, sy);
           ctx.rotate(e.rot * 0.25 + Math.sin(elapsed * 1.4 + e.phase) * 0.12);
@@ -438,9 +436,9 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       rootEl.style.opacity = sceneOpacity.toFixed(4);
 
       // ================================================================
-      // CANVAS DE FUNDO: Céu cósmico profundo + Galáxia espiral + Estrelas Warp + Brasas médias
+      // CANVAS DE FUNDO: Atmosfera azul-gelo Áudeo X + Nebulosa ciano/índigo + Raios Warp + Orbes médios
       // ================================================================
-      bgCtx.fillStyle = "#020308";
+      bgCtx.fillStyle = "#eef4fa";
       bgCtx.fillRect(0, 0, W, H);
 
       const bgGrad = bgCtx.createRadialGradient(
@@ -451,17 +449,17 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
         cy,
         Math.max(W, H) * 0.92
       );
-      bgGrad.addColorStop(0, `rgba(28, 16, 46, ${(0.55 + slowGlow * 0.2).toFixed(3)})`);
-      bgGrad.addColorStop(0.35, "rgba(10, 16, 36, 0.88)");
-      bgGrad.addColorStop(0.75, "rgba(4, 7, 18, 0.96)");
-      bgGrad.addColorStop(1, "rgba(2, 3, 8, 1)");
+      bgGrad.addColorStop(0, `rgba(255, 255, 255, ${(0.92 + slowGlow * 0.08).toFixed(3)})`);
+      bgGrad.addColorStop(0.36, "rgba(224, 242, 254, 0.86)");
+      bgGrad.addColorStop(0.72, "rgba(238, 244, 250, 0.95)");
+      bgGrad.addColorStop(1, "rgba(219, 234, 254, 1)");
       bgCtx.fillStyle = bgGrad;
       bgCtx.fillRect(0, 0, W, H);
 
-      // Nebulosa espiral da galáxia rodando lentamente em 3D
+      // Nebulosa espiral da galáxia rodando lentamente em 3D (tons ciano e índigo do site)
       const galaxySpin = elapsed * 0.14;
       bgCtx.save();
-      bgCtx.globalCompositeOperation = "lighter";
+      bgCtx.globalCompositeOperation = "source-over";
       for (let i = 0; i < nebulas.length; i++) {
         const nb = nebulas[i];
         const a = nb.angle + galaxySpin;
@@ -476,7 +474,7 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
         const sz = nb.size * sc * (1 + exitEase * 0.7);
         bgCtx.globalAlpha = nb.alpha * clamp(1 - exitEase * 0.7, 0.15, 1);
         bgCtx.drawImage(
-          nb.warm ? nebulaWarmSprite : nebulaCoolSprite,
+          nb.indigo ? nebulaIndigoSprite : nebulaCyanSprite,
           sx - sz * 0.5,
           sy - sz * 0.5,
           sz,
@@ -485,9 +483,9 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       }
       bgCtx.restore();
 
-      // Estrelas 3D da galáxia com rasto de hipervelocidade
+      // Partículas estelares 3D em fluxo de hipervelocidade (cobalto, ciano e índigo)
       bgCtx.save();
-      bgCtx.globalCompositeOperation = "lighter";
+      bgCtx.globalCompositeOperation = "source-over";
       const starTwist = elapsed * 0.08;
       const cosTw = Math.cos(starTwist);
       const sinTw = Math.sin(starTwist);
@@ -501,7 +499,6 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
         const zRel = st.z - camZTravel * 0.32;
         if (zRel <= -FOCAL_LEN + 25) continue;
 
-        // Rotação suave do plano galáctico
         const rx = st.x * cosTw - st.y * sinTw;
         const ry = st.x * sinTw + st.y * cosTw;
 
@@ -515,10 +512,10 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
         const zAlpha =
           clamp((1700 - zRel) / 480, 0, 1) *
           clamp((zRel + FOCAL_LEN * 0.68) / 140, 0, 1);
-        const alpha = clamp(zAlpha * twinkle * (0.55 + Math.min(warpSpeed, 1.5) * 0.3), 0, 0.95);
+        const alpha = clamp(zAlpha * twinkle * (0.45 + Math.min(warpSpeed, 1.5) * 0.25), 0, 0.85);
 
         const color =
-          st.kind === 0 ? "#e2e8f0" : st.kind === 1 ? "#38bdf8" : "#fdba74";
+          st.kind === 0 ? "#2563eb" : st.kind === 1 ? "#0ea5e9" : "#3847ff";
 
         if (warpSpeed > 0.38) {
           const streakStep = st.vz * warpSpeed * 0.048;
@@ -542,10 +539,10 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       }
       bgCtx.restore();
 
-      // Brasas médias atrás da marca ÀUDEO X
-      drawEmberLayer(
+      // Orbes médios atrás da marca ÁUDEO X
+      drawOrbLayer(
         bgCtx,
-        bgEmbers,
+        bgOrbs,
         simDt,
         elapsed,
         camX,
@@ -559,7 +556,7 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
         1250,
         680,
         false,
-        0.92
+        0.85
       );
 
       // ================================================================
@@ -624,12 +621,12 @@ export function IntroSequence({ onComplete, audioEngine }: IntroSequenceProps) {
       }
 
       // ================================================================
-      // CANVAS DE PRIMEIRO PLANO: Partículas GIGANTES de fogo em slow-motion passando à frente da câmara
+      // CANVAS DE PRIMEIRO PLANO: Orbes bokeh ciano/cobalto em slow-motion à frente da câmara
       // ================================================================
       fgCtx.clearRect(0, 0, W, H);
-      drawEmberLayer(
+      drawOrbLayer(
         fgCtx,
-        fgEmbers,
+        fgOrbs,
         simDt,
         elapsed,
         camX,

@@ -2,19 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
-  EXPORT_AND_PUBLISH_COST_TOKENS,
-  EXPORT_COST_TOKENS,
   TOKEN_PACKAGES,
   formatPrice,
   type TokenPackage,
 } from "../../lib/pricing";
 import { HeroVideoCanvas } from "../../components/Landing/HeroVideoCanvas";
+import { GooeyNav, type GooeyNavItem } from "../../components/Landing/GooeyNav";
 import { IntroSequence } from "../../components/Landing/IntroSequence";
 import { LaserFlow } from "../../components/Landing/LaserFlow";
 import { PixelCard } from "../../components/Landing/PixelCard";
 import { Pipeline3DScene, type PipelineStep } from "../../components/Landing/Pipeline3DScene";
+import { ScrollFloat } from "../../components/Landing/ScrollFloat";
+import { gsap } from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { LandingAudioEngine } from "../../lib/introAudio";
 import "./landing.css";
+
+gsap.registerPlugin(ScrollTrigger);
 
 function CheckIcon() {
   return (
@@ -98,12 +102,22 @@ const FAQ_ITEMS = [
   },
 ];
 
+const NAV_ITEMS: GooeyNavItem[] = [
+  { label: "Início", href: "#conteudo" },
+  { label: "Como funciona", href: "#como-funciona" },
+  { label: "Recursos", href: "#recursos" },
+  { label: "Preço", href: "#precos" },
+  { label: "FAQ", href: "#faq" },
+];
+
 export function Landing() {
   const [activePackage, setActivePackage] = useState<TokenPackage | null>(null);
   const [openFaq, setOpenFaq] = useState<number>(0);
   const [navVisible, setNavVisible] = useState(false);
+  const [activeNavIndex, setActiveNavIndex] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [activePipelineStep, setActivePipelineStep] = useState<PipelineStep>(0);
+  const navLockUntilRef = useRef(0);
   const [showIntro, setShowIntro] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     const force = new URLSearchParams(window.location.search).has("intro");
@@ -158,7 +172,8 @@ export function Landing() {
   useEffect(() => {
     if (!showIntro) {
       if (heroRef.current) heroRef.current.dataset.staggerReady = "true";
-      return;
+      const id = window.requestAnimationFrame(() => ScrollTrigger.refresh());
+      return () => window.cancelAnimationFrame(id);
     }
     if (heroRef.current) heroRef.current.dataset.staggerReady = "false";
     const prevOverflow = document.body.style.overflow;
@@ -168,7 +183,53 @@ export function Landing() {
     };
   }, [showIntro]);
 
-  // Smart Navbar: Hidden on Hero and when scrolling down; slides into view when scrolling up
+  const navProgrammaticRef = useRef<{
+    active: boolean;
+    arrived: boolean;
+    targetId: string;
+    lastMoveAt: number;
+    startedAt: number;
+    hovering: boolean;
+    hideTimer: number | null;
+    settleTimer: number | null;
+  }>({
+    active: false,
+    arrived: false,
+    targetId: "",
+    lastMoveAt: 0,
+    startedAt: 0,
+    hovering: false,
+    hideTimer: null,
+    settleTimer: null,
+  });
+
+  const clearNavTimers = () => {
+    const state = navProgrammaticRef.current;
+    if (state.hideTimer !== null) {
+      window.clearTimeout(state.hideTimer);
+      state.hideTimer = null;
+    }
+    if (state.settleTimer !== null) {
+      window.clearTimeout(state.settleTimer);
+      state.settleTimer = null;
+    }
+  };
+
+  const scheduleProgrammaticHide = (delayMs = 2500) => {
+    const state = navProgrammaticRef.current;
+    if (state.hideTimer !== null) window.clearTimeout(state.hideTimer);
+    state.arrived = true;
+    state.hideTimer = window.setTimeout(() => {
+      state.hideTimer = null;
+      if (state.hovering) return;
+      state.active = false;
+      state.arrived = false;
+      setNavVisible(false);
+    }, delayMs);
+  };
+
+  // Smart Navbar: Hidden on Hero and when scrolling down; slides into view when scrolling up.
+  // When clicking a nav button, stays visible until the destination section appears + 2.5s delay.
   useEffect(() => {
     let lastScrollY = window.scrollY;
     let ticking = false;
@@ -178,6 +239,24 @@ export function Landing() {
       ticking = true;
       window.requestAnimationFrame(() => {
         const currentScrollY = window.scrollY;
+        const prog = navProgrammaticRef.current;
+
+        if (prog.active) {
+          prog.lastMoveAt = performance.now();
+          lastScrollY = currentScrollY;
+          if (!prog.arrived) {
+            if (prog.settleTimer !== null) window.clearTimeout(prog.settleTimer);
+            prog.settleTimer = window.setTimeout(() => {
+              prog.settleTimer = null;
+              if (prog.active && !prog.arrived) {
+                scheduleProgrammaticHide(2500);
+              }
+            }, 180);
+          }
+          ticking = false;
+          return;
+        }
+
         if (currentScrollY <= 80) {
           setNavVisible(false);
           lastScrollY = currentScrollY;
@@ -194,9 +273,94 @@ export function Landing() {
       });
     };
 
+    const cancelOnManualInput = () => {
+      const prog = navProgrammaticRef.current;
+      if (!prog.active) return;
+      // Only cancel programmatic hold once arrival wait has started or user scrolls manually
+      if (prog.arrived || performance.now() - prog.startedAt > 180) {
+        clearNavTimers();
+        prog.active = false;
+        prog.arrived = false;
+      }
+    };
+
     window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+    window.addEventListener("wheel", cancelOnManualInput, { passive: true });
+    window.addEventListener("touchstart", cancelOnManualInput, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("wheel", cancelOnManualInput);
+      window.removeEventListener("touchstart", cancelOnManualInput);
+      clearNavTimers();
+    };
   }, []);
+
+  // Sincroniza a secção ativa da GooeyNav com a posição atual de scroll
+  useEffect(() => {
+    const ids = ["como-funciona", "recursos", "precos", "faq"] as const;
+    let rafId = 0;
+
+    const syncActiveNav = () => {
+      rafId = 0;
+      const prog = navProgrammaticRef.current;
+      if (prog.active && !prog.arrived) return;
+      if (performance.now() < navLockUntilRef.current) return;
+      const vh = Math.max(window.innerHeight, 1);
+      const scrollY = window.scrollY;
+      if (scrollY < vh * 0.55) {
+        setActiveNavIndex((prev) => (prev === 0 ? prev : 0));
+        return;
+      }
+      if (scrollY + vh >= document.documentElement.scrollHeight - 40) {
+        setActiveNavIndex((prev) => (prev === 4 ? prev : 4));
+        return;
+      }
+      let matched = 0;
+      const probeY = vh * 0.42;
+      for (let i = 0; i < ids.length; i++) {
+        const el = document.getElementById(ids[i]);
+        if (el && el.getBoundingClientRect().top <= probeY) {
+          matched = i + 1;
+        }
+      }
+      setActiveNavIndex((prev) => (prev === matched ? prev : matched));
+    };
+
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(syncActiveNav);
+    };
+
+    syncActiveNav();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  const handleNavChange = (index: number, item?: GooeyNavItem) => {
+    navLockUntilRef.current = performance.now() + 950;
+    setActiveNavIndex(index);
+    setMenuOpen(false);
+    setNavVisible(true);
+
+    clearNavTimers();
+    const prog = navProgrammaticRef.current;
+    prog.active = true;
+    prog.arrived = false;
+    prog.targetId = (item?.href ?? "").replace(/^#/, "");
+    prog.startedAt = performance.now();
+    prog.lastMoveAt = prog.startedAt;
+
+    // Se a página já estiver na secção ou não houver scroll longo, inicia a contagem após um breve momento
+    prog.settleTimer = window.setTimeout(() => {
+      prog.settleTimer = null;
+      if (prog.active && !prog.arrived) {
+        scheduleProgrammaticHide(2500);
+      }
+    }, 650);
+  };
 
   // Smooth scroll reveal animations throughout page
   useEffect(() => {
@@ -323,29 +487,43 @@ export function Landing() {
         />
       ) : null}
 
-      <header className={`lp-topbar${navVisible || menuOpen ? " is-visible" : ""}`}>
+      <header
+        className={`lp-topbar${navVisible || menuOpen ? " is-visible" : ""}`}
+        onMouseEnter={() => {
+          navProgrammaticRef.current.hovering = true;
+        }}
+        onMouseLeave={() => {
+          const prog = navProgrammaticRef.current;
+          prog.hovering = false;
+          if (prog.active && prog.arrived && prog.hideTimer === null) {
+            scheduleProgrammaticHide(1500);
+          }
+        }}
+      >
         <div className="lp-topbar__inner">
           <Link className="lp-logo" to="/">
             ÁUDEO<span>X</span>
           </Link>
 
-          <nav className="lp-nav">
-            <a href="#conteudo" onClick={() => setMenuOpen(false)}>
-              Início
-            </a>
-            <a href="#como-funciona" onClick={() => setMenuOpen(false)}>
-              Como funciona
-            </a>
-            <a href="#recursos" onClick={() => setMenuOpen(false)}>
-              Recursos
-            </a>
-            <a href="#precos" onClick={() => setMenuOpen(false)}>
-              Preço
-            </a>
-            <a href="#faq" onClick={() => setMenuOpen(false)}>
-              FAQ
-            </a>
-          </nav>
+          <GooeyNav
+            items={NAV_ITEMS}
+            activeIndex={activeNavIndex}
+            onChange={handleNavChange}
+            theme="light"
+            color="#2563eb"
+            activeTextColor="#ffffff"
+            colors={["#38bdf8", "#2563eb", "#3847ff", "#7dd3fc"]}
+            size="md"
+            frame
+            particleCount={15}
+            spread={52}
+            animationTime={600}
+            timeVariance={280}
+            gooeyness={0.55}
+            wobble={0.5}
+            hoverEffect
+            className="lp-gooey-nav"
+          />
 
           <div className="lp-topbar__actions">
             <Link className="lp-btn lp-btn--ghost" to="/editor">
@@ -364,21 +542,15 @@ export function Landing() {
 
         {menuOpen ? (
           <div className="lp-mobile-menu">
-            <a href="#conteudo" onClick={() => setMenuOpen(false)}>
-              Início
-            </a>
-            <a href="#como-funciona" onClick={() => setMenuOpen(false)}>
-              Como funciona
-            </a>
-            <a href="#recursos" onClick={() => setMenuOpen(false)}>
-              Recursos
-            </a>
-            <a href="#precos" onClick={() => setMenuOpen(false)}>
-              Preço
-            </a>
-            <a href="#faq" onClick={() => setMenuOpen(false)}>
-              FAQ
-            </a>
+            {NAV_ITEMS.map((item, idx) => (
+              <a
+                key={item.href}
+                href={item.href}
+                onClick={() => handleNavChange(idx, item)}
+              >
+                {item.label}
+              </a>
+            ))}
             <div className="lp-mobile-menu__actions">
               <Link className="lp-btn lp-btn--ghost" to="/editor" onClick={() => setMenuOpen(false)}>
                 Entrar
@@ -416,9 +588,19 @@ export function Landing() {
         <div className="lp-content-layer">
           <section id="como-funciona" className="lp-section">
           <div className="lp-container">
-            <div className="lp-section__head lp-reveal">
-              <h2 className="lp-section__title">Do áudio ao TikTok em três passos.</h2>
-              <p className="lp-section__subtitle">
+            <div className="lp-section__head">
+              <ScrollFloat
+                as="h2"
+                containerClassName="lp-scroll-float lp-section__title"
+                animationDuration={1}
+                ease="back.inOut(2)"
+                scrollStart="center bottom+=50%"
+                scrollEnd="bottom bottom-=40%"
+                stagger={0.03}
+              >
+                Do áudio ao TikTok em três passos.
+              </ScrollFloat>
+              <p className="lp-section__subtitle lp-reveal">
                 Sem curvas de aprendizagem e sem mensalidades.
               </p>
             </div>
@@ -440,7 +622,19 @@ export function Landing() {
                   className="lp-step__trigger"
                   onClick={() => setActivePipelineStep((s) => (s === 1 ? 0 : 1))}
                 >
-                  <h3>Carrega a música</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float"
+                    animationDuration={0.9}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=32%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Carrega a música
+                  </ScrollFloat>
                 </button>
               </li>
               <li
@@ -452,7 +646,19 @@ export function Landing() {
                   className="lp-step__trigger"
                   onClick={() => setActivePipelineStep((s) => (s === 2 ? 0 : 2))}
                 >
-                  <h3>Ajusta o efeito</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float"
+                    animationDuration={0.9}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=32%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Ajusta o efeito
+                  </ScrollFloat>
                 </button>
               </li>
               <li
@@ -464,7 +670,19 @@ export function Landing() {
                   className="lp-step__trigger"
                   onClick={() => setActivePipelineStep((s) => (s === 3 ? 0 : 3))}
                 >
-                  <h3>Exporta e publica</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float"
+                    animationDuration={0.9}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=32%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Exporta e publica
+                  </ScrollFloat>
                 </button>
               </li>
             </ol>
@@ -473,9 +691,19 @@ export function Landing() {
 
         <section id="recursos" className="lp-section lp-recursos" ref={recursosRef}>
           <div className="lp-container lp-recursos__inner" ref={recursosInnerRef}>
-            <div className="lp-section__head lp-reveal">
-              <h2 className="lp-section__title">Feito para criar rápido.</h2>
-              <p className="lp-section__subtitle">
+            <div className="lp-section__head">
+              <ScrollFloat
+                as="h2"
+                containerClassName="lp-scroll-float lp-section__title"
+                animationDuration={1}
+                ease="back.inOut(2)"
+                scrollStart="center bottom+=50%"
+                scrollEnd="bottom bottom-=40%"
+                stagger={0.03}
+              >
+                Feito para criar rápido.
+              </ScrollFloat>
+              <p className="lp-section__subtitle lp-reveal">
                 Uma ferramenta focada em áudio, efeitos e publicação — sem complicação.
               </p>
             </div>
@@ -486,7 +714,19 @@ export function Landing() {
                   <FeatureIcon name="wave" />
                 </span>
                 <div>
-                  <h3>Reatividade em tempo real</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float lp-feature__title"
+                    animationDuration={0.95}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=35%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Reatividade em tempo real
+                  </ScrollFloat>
                   <p>
                     O visual acompanha o áudio enquanto ajustas o efeito, sem esperar por
                     processamentos.
@@ -498,7 +738,19 @@ export function Landing() {
                   <FeatureIcon name="export" />
                 </span>
                 <div>
-                  <h3>Exportação rápida</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float lp-feature__title"
+                    animationDuration={0.95}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=35%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Exportação rápida
+                  </ScrollFloat>
                   <p>Fica um ficheiro pronto a partilhar, com o visual e o áudio alinhados.</p>
                 </div>
               </li>
@@ -507,7 +759,19 @@ export function Landing() {
                   <FeatureIcon name="tiktok" />
                 </span>
                 <div>
-                  <h3>Publicação direta para o TikTok</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float lp-feature__title"
+                    animationDuration={0.95}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=35%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Publicação direta para o TikTok
+                  </ScrollFloat>
                   <p>
                     Envia o vídeo como rascunho ou publica diretamente depois de ligar a conta.
                   </p>
@@ -518,7 +782,19 @@ export function Landing() {
                   <FeatureIcon name="tokens" />
                 </span>
                 <div>
-                  <h3>Sem mensalidade, com tokens avulsos</h3>
+                  <ScrollFloat
+                    as="h3"
+                    containerClassName="lp-scroll-float lp-feature__title"
+                    animationDuration={0.95}
+                    ease="back.inOut(2)"
+                    scrollStart="center bottom+=50%"
+                    scrollEnd="bottom bottom-=35%"
+                    stagger={0.02}
+                    distance={90}
+                    stretch={1.8}
+                  >
+                    Sem mensalidade, com tokens avulsos
+                  </ScrollFloat>
                   <p>
                     Compras o pack que precisas e usas o saldo quando quiseres, sem compromisso
                     mensal.
@@ -561,22 +837,21 @@ export function Landing() {
 
           <section id="precos" className="lp-section lp-precos" ref={precosRef}>
             <div className="lp-container">
-              <div className="lp-section__head lp-reveal">
-                <h2 className="lp-section__title">Tokens avulsos, sem mensalidade.</h2>
-                <p className="lp-section__subtitle">
+              <div className="lp-section__head">
+                <ScrollFloat
+                  as="h2"
+                  containerClassName="lp-scroll-float lp-section__title"
+                  animationDuration={1}
+                  ease="back.inOut(2)"
+                  scrollStart="center bottom+=50%"
+                  scrollEnd="bottom bottom-=40%"
+                  stagger={0.03}
+                >
+                  Tokens avulsos, sem mensalidade.
+                </ScrollFloat>
+                <p className="lp-section__subtitle lp-reveal">
                   Compra tokens avulsos uma vez e usa quando quiseres.
                 </p>
-              </div>
-
-              <div className="lp-cost-note lp-reveal lp-reveal--delay-1">
-                <span>
-                  Exportação de vídeo: <strong>{EXPORT_COST_TOKENS} token</strong>
-                </span>
-                <span className="lp-cost-note__dot">•</span>
-                <span>
-                  Exportação + envio direto para TikTok:{" "}
-                  <strong>{EXPORT_AND_PUBLISH_COST_TOKENS} tokens</strong>
-                </span>
               </div>
 
               <div className="lp-packages" ref={packagesGridRef}>
@@ -619,7 +894,19 @@ export function Landing() {
                     >
                       <div className="lp-package__head">
                         <p className="lp-package__audience">{pack.audience}</p>
-                        <h3>{pack.name}</h3>
+                        <ScrollFloat
+                          as="h3"
+                          containerClassName="lp-scroll-float"
+                          animationDuration={0.95}
+                          ease="back.inOut(2)"
+                          scrollStart="center bottom+=50%"
+                          scrollEnd="bottom bottom-=35%"
+                          stagger={0.025}
+                          distance={95}
+                          stretch={1.9}
+                        >
+                          {pack.name}
+                        </ScrollFloat>
                         <div className="lp-package__meta">
                           <span className="lp-package__tokens">{pack.tokens} tokens</span>
                           <span className="lp-package__unit">{pack.unitPriceLabel}</span>
@@ -669,10 +956,20 @@ export function Landing() {
 
         <section id="faq" className="lp-section">
           <div className="lp-container">
-            <div className="lp-section__head lp-reveal">
-              <p className="lp-eyebrow">FAQ</p>
-              <h2 className="lp-section__title">Perguntas frequentes</h2>
-              <p className="lp-section__subtitle">
+            <div className="lp-section__head">
+              <p className="lp-eyebrow lp-reveal">FAQ</p>
+              <ScrollFloat
+                as="h2"
+                containerClassName="lp-scroll-float lp-section__title"
+                animationDuration={1}
+                ease="back.inOut(2)"
+                scrollStart="center bottom+=50%"
+                scrollEnd="bottom bottom-=40%"
+                stagger={0.03}
+              >
+                Perguntas frequentes
+              </ScrollFloat>
+              <p className="lp-section__subtitle lp-reveal">
                 Tudo o que precisas de saber sobre tokens, exportações e a integração com o TikTok.
               </p>
             </div>
@@ -712,12 +1009,24 @@ export function Landing() {
         <footer className="lp-footer" id="rodape">
           <div className="lp-container">
             {/* Structured Banner */}
-            <div className="lp-footer__banner lp-reveal">
+            <div className="lp-footer__banner">
               <div className="lp-footer__banner-content">
-                <h3>Pronto para transformar o teu som em vídeo?</h3>
-                <p>Experimenta com 3 exportações gratuitas. Sem cartão de crédito nem fidelização.</p>
+                <ScrollFloat
+                  as="h3"
+                  containerClassName="lp-scroll-float lp-footer__banner-title"
+                  animationDuration={1}
+                  ease="back.inOut(2)"
+                  scrollStart="center bottom+=50%"
+                  scrollEnd="bottom bottom-=30%"
+                  stagger={0.025}
+                  distance={110}
+                  stretch={2.1}
+                >
+                  Pronto para transformar o teu som em vídeo?
+                </ScrollFloat>
+                <p className="lp-reveal">Experimenta com 3 exportações gratuitas. Sem cartão de crédito nem fidelização.</p>
               </div>
-              <div className="lp-footer__banner-action">
+              <div className="lp-footer__banner-action lp-reveal">
                 <Link className="lp-btn lp-btn--primary lp-btn--lg" to="/editor">
                   Abrir Editor Grátis
                 </Link>
