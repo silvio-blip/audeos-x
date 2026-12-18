@@ -8,6 +8,20 @@ import {
   Mp4Muxer,
   remuxMp4IfFragmented,
 } from '../lib/offlineExport';
+import {
+  AUDIO_BIN_COUNT,
+  AUDIO_FFT_SIZE,
+  AUDIO_MAX_DB,
+  AUDIO_MIN_DB,
+  AUDIO_SMOOTHING_TIME_CONSTANT,
+  computeAudioFrame,
+  createAudioEngineState,
+  createAudioFrameOutput,
+  resetAudioEngineState,
+  type AnalyserDataInput,
+  type AudioEngineState,
+  type AudioFrameOutput,
+} from '../lib/audioEngine';
 import type { FrequencyLevels } from '../components/Sidebar/FrequencySection';
 import type { VisualStateSnapshot } from '../components/Sidebar/VisualSection';
 import { DEFAULT_VISUAL_STATE, loadLocalSettings } from '../lib/settingsStorage';
@@ -34,13 +48,22 @@ const PALETTES: Record<string, string[]> = {
   mono: ['#ffffff', '#ced4da', '#8d99ae', '#495057'],
 };
 
+const AMBIENT_RINGS = [
+  { r: 0.4, speed: 14, col: 0.25 },
+  { r: 0.46, speed: -9, col: 0.55 },
+] as const;
+
+const PERMANENT_RING_RADII = [0.34, 0.42, 0.5, 0.58] as const;
+const PERMANENT_RING_SPEEDS = [1, -0.7, 0.55, -1.25] as const;
+const PERMANENT_RING_TEETH = [12, 16, 20, 24] as const;
+const CIRCULAR_GRAD_STOPS = [0.08, 0.42, 0.72, 0.96] as const;
+
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-// Pre-baked 256-entry RGB CSS string table ("rgb(r,g,b)") per palette + brightness.
-// Eliminates hundreds of rgba() template allocations and CSS color parses per frame.
+// Tabela pré-calculada de 256 cores CSS por paleta + brilho (zero alocações por frame)
 const paletteStrCache = new Map<string, string[]>();
 function getPaletteStrings(cols: string[], brightness: number): string[] {
   const brq = Math.round(brightness * 100);
@@ -114,10 +137,8 @@ export interface VisualizerControls {
 }
 
 interface Particle {
-  // Normalized [0..1] canvas coordinates so preview (540x960) and export (1080x1920) stay identical
   x: number;
   y: number;
-  // Velocities in 1080p-reference pixels/sec (scaled by minDim/1080 at integration)
   vx: number;
   vy: number;
   life: number;
@@ -128,6 +149,7 @@ interface Particle {
   rot: number;
   vr: number;
   kind: number;
+  layer: number;
   seed: number;
   active: boolean;
 }
@@ -135,7 +157,6 @@ interface Particle {
 const MAX_PARTICLES = 420;
 const MAX_POINTS = 256;
 
-// Fast macrotask yield using MessageChannel (avoids 4ms setTimeout clamp when keeping UI responsive)
 function yieldFast(): Promise<void> {
   if (typeof MessageChannel !== 'undefined') {
     return new Promise<void>((resolve) => {
@@ -146,6 +167,15 @@ function yieldFast(): Promise<void> {
   }
   return new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
+
+const yieldRaf = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      void yieldFast().then(resolve);
+      return;
+    }
+    requestAnimationFrame(() => resolve());
+  });
 
 const yieldPaint = (): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -161,7 +191,6 @@ export function useVisualizer(): VisualizerControls {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // Subscriber sets for 5Hz UI updates — never triggers parent re-renders
   const levelListenersRef = useRef<Set<(levels: FrequencyLevels) => void>>(new Set());
   const timeListenersRef = useRef<Set<(time: number) => void>>(new Set());
 
@@ -202,17 +231,37 @@ export function useVisualizer(): VisualizerControls {
   const loopRef = useRef(initialLoop);
   const volumeRef = useRef(initialVol);
 
-  // Internal refs
+  // Motor único de áudio + buffers pré-alocados (zero alocações no loop de frame)
+  const audioEngineStateRef = useRef<AudioEngineState>(createAudioEngineState());
+  const audioOutRef = useRef<AudioFrameOutput>(createAudioFrameOutput());
+  const analyserInputRef = useRef<AnalyserDataInput>({
+    freqData: new Uint8Array(AUDIO_BIN_COUNT),
+    timeData: new Uint8Array(AUDIO_FFT_SIZE),
+    sampleRate: 48000,
+    fftSize: AUDIO_FFT_SIZE,
+  });
+
   const actxRef = useRef<AudioContext | null>(null);
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
   const streamDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
-  const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
-  const timeDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const freqDataRef = useRef<Uint8Array<ArrayBuffer>>(new Uint8Array(new ArrayBuffer(AUDIO_BIN_COUNT)));
+  const timeDataRef = useRef<Uint8Array<ArrayBuffer>>(new Uint8Array(new ArrayBuffer(AUDIO_FFT_SIZE)));
+
+  const exportRawBytesRef = useRef<Uint8Array>(new Uint8Array(AUDIO_BIN_COUNT));
+  const exportSmoothBytesRef = useRef<Uint8Array>(new Uint8Array(AUDIO_BIN_COUNT));
+  const exportSmoothFloatRef = useRef<Float32Array>(new Float32Array(AUDIO_BIN_COUNT));
+  const exportTimeBytesRef = useRef<Uint8Array>(new Uint8Array(AUDIO_FFT_SIZE));
+
   const barSmoothRef = useRef<Float32Array>(new Float32Array(512));
   const scratchARef = useRef<Float32Array>(new Float32Array(512));
   const scratchBRef = useRef<Float32Array>(new Float32Array(512));
   const circValsRef = useRef<Float32Array>(new Float32Array(512));
   const ringValsRef = useRef<Float32Array>(new Float32Array(160));
+  const ringSmoothRef = useRef<Float32Array>(new Float32Array(512));
+  const ringPrevRef = useRef<Float32Array>(new Float32Array(512));
+
   const pointsRef = useRef<Array<{ x: number; y: number }>>(
     Array.from({ length: MAX_POINTS }, () => ({ x: 0, y: 0 }))
   );
@@ -233,9 +282,13 @@ export function useVisualizer(): VisualizerControls {
       rot: 0,
       vr: 0,
       kind: 0,
+      layer: 0,
       seed: 0,
       active: false,
     }))
+  );
+  const timerStopsRef = useRef<Array<{ off: number; col: string }>>(
+    Array.from({ length: 6 }, () => ({ off: 0, col: '' }))
   );
   const particleCursorRef = useRef<number>(0);
   const exportActiveRef = useRef<boolean>(false);
@@ -246,54 +299,64 @@ export function useVisualizer(): VisualizerControls {
   const encodersRef = useRef<{ v: any; a: any }>({ v: null, a: null });
   const decodedRef = useRef<DecodedAudio | null>(null);
   const decodePromiseRef = useRef<Promise<DecodedAudio | null> | null>(null);
-  const simStepRef = useRef<number>(-1);
   const lastPausedKeyRef = useRef<string | null>(null);
-  const smPrevRef = useRef<Float32Array>(new Float32Array(1024));
-  const smInitRef = useRef<boolean>(false);
-  const freqScratchRef = useRef<Uint8Array>(new Uint8Array(1024));
-  const activeSrRef = useRef<number>(0);
+  const activeSrRef = useRef<number>(48000);
   const virtualTimeRef = useRef<number>(0);
 
-  // Pre-downscaled image caches for fast preview & export
+  // Caches offscreen por dimensão / paleta (zero custo de filter() por frame)
   const bgImageRef = useRef<HTMLImageElement | null>(null);
   const bgAvatarCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgCanvasKeyRef = useRef<string>('');
   const smokeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const smokeKeyRef = useRef<string>('');
+  const bgGradRef = useRef<{ key: string; grad: CanvasGradient } | null>(null);
+  const vignetteRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
+  const centerShadowRef = useRef<HTMLCanvasElement | null>(null);
+  const bokehSpriteRef = useRef<HTMLCanvasElement | null>(null);
+  const leafSpriteRef = useRef<HTMLCanvasElement | null>(null);
+  const spriteKeyRef = useRef<string>('');
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const animationRef = useRef<number | null>(null);
   const lastTsRef = useRef<number>(performance.now());
   const dtRef = useRef<number>(SIM_H);
   const rotationRef = useRef<number>(0);
-  const levelsRef = useRef<FrequencyLevels & { sub: number; subBass: number; midHigh: number; transient: number }>({
+  const levelsRef = useRef<
+    FrequencyLevels & { sub: number; subBass: number; midHigh: number; high: number; transient: number; dropEnergy: number }
+  >({
     bass: 0,
     sub: 0,
+    subBass: 0,
+    mid: 0,
+    midHigh: 0,
+    high: 0,
+    treble: 0,
+    level: 0,
+    beat: 0,
+    ringDrive: 0,
+    transient: 0,
+    dropEnergy: 0,
+  });
+  const levelsSnapRef = useRef<FrequencyLevels>({
+    bass: 0,
     mid: 0,
     treble: 0,
     level: 0,
     beat: 0,
     ringDrive: 0,
-    subBass: 0,
-    midHigh: 0,
-    transient: 0,
   });
-  const ringFastRef = useRef<number>(0);
-  const beatSlowRef = useRef<number | null>(null);
-  const beatPulseRef = useRef<number>(0);
   const lastLevelsTRef = useRef<number>(0);
   const camZoomRef = useRef<number>(1);
+  const camTiltRef = useRef<number>(0);
   const parXRef = useRef<number>(0);
   const parYRef = useRef<number>(0);
-  const lastBeatLevelRef = useRef<number>(0);
   const beatCutStartRef = useRef<number>(-9);
   const shineStartRef = useRef<number>(-9);
   const audioUrlRef = useRef<string | null>(null);
   const lastAudioTimeUpdateRef = useRef<number>(0);
   const wavUrlRef = useRef<string | null>(null);
   const imageUrlRef = useRef<string | null>(null);
-  const bgGradRef = useRef<{ key: string; grad: CanvasGradient } | null>(null);
-  const vignetteRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
   const lastDrawTsRef = useRef<number>(-100);
   const triPointRef = useRef<{ x: number; y: number; nx: number; ny: number; seg: number }>({
     x: 0,
@@ -306,22 +369,11 @@ export function useVisualizer(): VisualizerControls {
   const timerStartRef = useRef<number>(0);
   const prevShowTimerRef = useRef<boolean>(true);
   const beatKickRef = useRef<number>(0);
+  const bgExposureRef = useRef<number>(0);
   const lastHitRef = useRef<number>(-9);
-  const prevEnergyRef = useRef<number>(0);
-  const rawEnergyRef = useRef<number>(0);
-  const rawValidRef = useRef<boolean>(false);
-  const noiseFloorRef = useRef<Float32Array>(new Float32Array(1024));
-  const p95WindowRef = useRef<Float32Array>(new Float32Array(120));
-  const p95IdxRef = useRef<number>(0);
-  const autoGainRef = useRef<number>(1);
+  const prevTransientHitRef = useRef<number>(0);
+  const prevDemoBeatHitRef = useRef<number>(0);
   const parCalmRef = useRef<number>(1);
-  const prevSynthBeatRef = useRef<number>(0);
-  const pendingHitRef = useRef<boolean>(false);
-  const ringSmoothRef = useRef<Float32Array>(new Float32Array(512));
-  const ringPrevRef = useRef<Float32Array>(new Float32Array(512));
-  const contourSmoothRef = useRef<Float32Array>(new Float32Array(512));
-  const contourPrevRef = useRef<Float32Array>(new Float32Array(512));
-  const contourOutRef = useRef<{ v: number; tr: number }>({ v: 0, tr: 0 });
 
   const getPaletteColor = (t: number): string => {
     const st = stateRef.current;
@@ -345,62 +397,37 @@ export function useVisualizer(): VisualizerControls {
     return `rgba(${rgb.slice(4, -1)},${alpha.toFixed(3)})`;
   };
 
-  const shapeResponse = (v: number, threshold = 0.3, exponent = 1.9) =>
-    Math.pow(clamp((v - threshold) / (1 - threshold), 0, 1), exponent);
-
-  const binForFreq = (freq: number): number => {
-    const sr = activeSrRef.current || actxRef.current?.sampleRate || 0;
-    if (!sr) return 1;
-    const binHz = sr / (analyserRef.current?.fftSize || 2048);
-    return clamp(Math.round(freq / binHz), 1, (freqDataRef.current?.length || 1024) - 1);
-  };
-
-  const bandAverage = (fMin: number, fMax: number): number => {
-    const data = freqDataRef.current;
-    if (!data) return 0;
-    const a = binForFreq(fMin);
-    const b = Math.max(a + 1, binForFreq(fMax));
-    let sum = 0;
-    for (let i = a; i < b; i++) sum += data[i];
-    return sum / (b - a) / 255;
-  };
-
-  const peakBand = (fMin: number, fMax: number): number => {
-    const data = freqDataRef.current;
-    if (!data) return 0;
-    const a = binForFreq(fMin);
-    const b = Math.max(a + 1, binForFreq(fMax));
-    let m = 0;
-    for (let i = a; i < b; i++) if (data[i] > m) m = data[i];
-    return m / 255;
-  };
-
   const barTarget = (idx: number, count: number, time: number, nonlinear = false): number => {
     const st = stateRef.current;
     const t = count > 1 ? idx / (count - 1) : 0;
+    const clean = audioEngineStateRef.current.cleanBins;
+    const out = audioOutRef.current;
+    const hasAudio = Boolean(audioRef.current?.src || decodedRef.current || exportActiveRef.current);
+
     let target = 0;
-    if (
-      freqDataRef.current &&
-      (decodedRef.current || exportActiveRef.current || (audioRef.current?.src && !audioRef.current.paused))
-    ) {
-      const minBin = 2;
-      const maxBin = Math.floor((freqDataRef.current.length || 1024) * 0.72);
-      const bin = Math.floor(minBin * Math.pow(maxBin / minBin, t));
-      const raw = (freqDataRef.current[bin] || 0) / 255;
+    if (hasAudio) {
+      const binHz = (activeSrRef.current || 48000) / AUDIO_FFT_SIZE;
+      const minBin = clamp(Math.round(28 / binHz), 1, AUDIO_BIN_COUNT - 2);
+      const maxBin = clamp(Math.round(7500 / binHz), minBin + 4, AUDIO_BIN_COUNT - 2);
+      const bin = clamp(Math.round(minBin * Math.pow(maxBin / minBin, t)), 1, AUDIO_BIN_COUNT - 2);
+      const freqHz = bin * binHz;
+      const bandWeight = freqHz > 280 && freqHz < 2200 ? 0.24 : freqHz <= 280 ? 1.12 : 0.84;
+      const raw = (clean[bin - 1] * 0.25 + clean[bin] * 0.5 + clean[bin + 1] * 0.25) * bandWeight;
+      const g = audioEngineStateRef.current.agcGain * st.sensitivity;
+      const beatGate = clamp(out.beat * 0.65 + out.subBass * 0.5 + out.transient * 0.4, 0, 1.15);
+      const boosted = clamp(raw * g * 1.12 * (0.22 + 0.78 * beatGate), 0, 1);
       target = nonlinear
-        ? shapeResponse(clamp(raw * st.sensitivity * 2.0, 0, 1), 0.1, 1.45)
-        : clamp(Math.pow(raw, 1.25) * st.sensitivity * 1.65, 0, 1);
+        ? Math.pow(clamp((boosted - 0.05) / 0.95, 0, 1), 1.3)
+        : boosted;
     } else {
-      const beat = Math.pow(Math.max(0, Math.sin(time * Math.PI * 2 * 0.95)), 3);
+      const beat = out.beat;
       target = clamp(
-        0.22 +
-          0.5 * Math.exp(-t * 3.2) * (0.4 + beat) +
-          0.16 * Math.sin(t * 22 - time * 4) +
-          0.1 * Math.sin(t * 47 - time * 7.3),
-        0.03,
+        0.04 +
+          (0.58 * Math.exp(-t * 2.8) + 0.14 * Math.sin(t * 22 - time * 4)) * (0.15 + beat * 1.1),
+        0.01,
         1
       );
-      if (nonlinear) target = shapeResponse(target, 0.1, 1.45);
+      if (nonlinear) target = Math.pow(clamp((target - 0.08) / 0.92, 0, 1), 1.4);
     }
     return target;
   };
@@ -426,8 +453,8 @@ export function useVisualizer(): VisualizerControls {
             4 * src[(i - 1 + count) % count] +
             6 * src[i] +
             4 * src[(i + 1) % count] +
-            src[(i + 2) % count]) /
-          16;
+            src[(i + 2) % count]) *
+          0.0625;
       }
       src = dest;
       dest = dest === kernelA ? kernelB : kernelA;
@@ -468,37 +495,49 @@ export function useVisualizer(): VisualizerControls {
     if (!actxRef.current) {
       const AC = window.AudioContext || (window as any).webkitAudioContext;
       if (!AC) return false;
-      actxRef.current = new AC();
-      const src = actxRef.current.createMediaElementSource(audioRef.current);
-      const analyser = actxRef.current.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.5;
-      const streamDest = actxRef.current.createMediaStreamDestination();
+      const actx = new AC();
+      actxRef.current = actx;
+      const src = actx.createMediaElementSource(audioRef.current);
+      sourceNodeRef.current = src;
+      const analyser = actx.createAnalyser();
+      analyser.fftSize = AUDIO_FFT_SIZE;
+      analyser.minDecibels = AUDIO_MIN_DB;
+      analyser.maxDecibels = AUDIO_MAX_DB;
+      analyser.smoothingTimeConstant = AUDIO_SMOOTHING_TIME_CONSTANT;
+      const gainNode = actx.createGain();
+      gainNode.gain.value = volumeRef.current;
+      // Mantém o elemento de áudio em volume 1.0 para que o AnalyserNode receba sempre sinal 1:1 (igual à exportação PCM)
+      audioRef.current.volume = 1;
+      const streamDest = actx.createMediaStreamDestination();
       src.connect(analyser);
-      analyser.connect(actxRef.current.destination);
+      analyser.connect(gainNode);
+      gainNode.connect(actx.destination);
       analyser.connect(streamDest);
       analyserRef.current = analyser;
+      gainNodeRef.current = gainNode;
       streamDestRef.current = streamDest;
       freqDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       timeDataRef.current = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      activeSrRef.current = actx.sampleRate || 48000;
     }
     if (actxRef.current.state === 'suspended') actxRef.current.resume().catch(() => {});
     return true;
   }, []);
 
-  // Pre-bake blurred + dimmed background at quarter resolution (16x fewer pixels to blur)
-  const renderBackgroundCanvas = useCallback(() => {
+  const renderBackgroundCanvas = useCallback((targetW?: number, targetH?: number) => {
     const canvas = canvasRef.current;
     const img = bgImageRef.current;
-    if (!canvas || !img) {
+    const W = targetW ?? canvas?.width ?? PREVIEW_W;
+    const H = targetH ?? canvas?.height ?? PREVIEW_H;
+    if (!img) {
       bgCanvasRef.current = null;
       bgCanvasKeyRef.current = '';
       return;
     }
-    const bgDim = stateRef.current.bgDim;
-    const bw = Math.max(180, Math.round(canvas.width / 4));
-    const bh = Math.max(320, Math.round(canvas.height / 4));
-    const key = `${bw}x${bh}|${bgDim}|${img.src}`;
+    // Desfoque suave cinematográfico + luminosidade contida para o fundo permanecer escuro (all-black) e legível
+    const bw = Math.max(270, Math.round(W * 0.45));
+    const bh = Math.max(480, Math.round(H * 0.45));
+    const key = `${bw}x${bh}|${img.src}`;
     if (bgCanvasRef.current && bgCanvasKeyRef.current === key) return;
 
     if (!bgCanvasRef.current) {
@@ -507,18 +546,18 @@ export function useVisualizer(): VisualizerControls {
     bgCanvasRef.current.width = bw;
     bgCanvasRef.current.height = bh;
     const b = bgCanvasRef.current.getContext('2d')!;
-    const scale = Math.max(bw / img.width, bh / img.height) * 1.15;
+    const scale = Math.max(bw / img.width, bh / img.height) * 1.18;
     const w = img.width * scale;
     const h = img.height * scale;
-    b.filter = 'blur(8px) brightness(0.85)';
+    const blurPx = clamp(Math.round(Math.min(bw, bh) * 0.022), 4, 14);
+    b.fillStyle = '#020307';
+    b.fillRect(0, 0, bw, bh);
+    b.filter = `blur(${blurPx}px) brightness(0.68) contrast(1.12)`;
     b.drawImage(img, (bw - w) / 2, (bh - h) / 2, w, h);
     b.filter = 'none';
-    b.fillStyle = `rgba(4,4,9,${bgDim})`;
-    b.fillRect(0, 0, bw, bh);
     bgCanvasKeyRef.current = key;
   }, []);
 
-  // Pre-downscale center avatar once on image upload so drawCenter never samples a 24MP image per frame
   const renderAvatarCanvas = useCallback(() => {
     const img = bgImageRef.current;
     if (!img) {
@@ -537,87 +576,245 @@ export function useVisualizer(): VisualizerControls {
     bgAvatarCanvasRef.current = c;
   }, []);
 
-  // Quarter-res smoke texture for minimal overdraw
-  const ensureSmokeCanvas = (): HTMLCanvasElement => {
-    const canvas = canvasRef.current!;
-    const W = Math.max(160, Math.ceil(canvas.width / 4) + 40);
-    const H = Math.max(240, Math.ceil(canvas.height / 4) + 40);
-    if (smokeCanvasRef.current && smokeCanvasRef.current.width === W && smokeCanvasRef.current.height === H) {
+  const ensureSmokeCanvas = (W: number, H: number): HTMLCanvasElement => {
+    const sw = Math.max(220, Math.ceil(W * 0.32) + 40);
+    const sh = Math.max(360, Math.ceil(H * 0.32) + 40);
+    const st = stateRef.current;
+    const key = `${sw}x${sh}|${st.palette}|${st.customColorA}|${st.customColorB}`;
+    if (smokeCanvasRef.current && smokeKeyRef.current === key) {
       return smokeCanvasRef.current;
     }
-    smokeCanvasRef.current = document.createElement('canvas');
-    smokeCanvasRef.current.width = W;
-    smokeCanvasRef.current.height = H;
+    smokeKeyRef.current = key;
+    if (!smokeCanvasRef.current) {
+      smokeCanvasRef.current = document.createElement('canvas');
+    }
+    smokeCanvasRef.current.width = sw;
+    smokeCanvasRef.current.height = sh;
     const s = smokeCanvasRef.current.getContext('2d')!;
+    s.clearRect(0, 0, sw, sh);
+
+    const col0 = getPaletteColor(0.15).slice(4, -1);
+    const col1 = getPaletteColor(0.45).slice(4, -1);
+    const col2 = getPaletteColor(0.75).slice(4, -1);
+    const tones = [col0, col1, col2, '24,68,98', '16,32,58'];
+
     let seed = 987654321;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    const tones = ['72,84,128', '38,92,116', '96,62,138', '52,54,78', '30,40,66'];
-    for (let i = 0; i < 85; i++) {
-      const x = rand() * W;
-      const y = rand() * H;
-      const r = 15 + rand() * 82;
+    for (let i = 0; i < 110; i++) {
+      const x = rand() * sw;
+      const y = rand() * sh;
+      const r = 18 + rand() * 88;
       const tone = tones[Math.floor(rand() * tones.length)];
       const g = s.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, `rgba(${tone},${0.05 + rand() * 0.08})`);
+      g.addColorStop(0, `rgba(${tone},${(0.08 + rand() * 0.14).toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(${tone},${(0.03 + rand() * 0.05).toFixed(3)})`);
       g.addColorStop(1, `rgba(${tone},0)`);
       s.fillStyle = g;
       s.beginPath();
       s.arc(x, y, r, 0, Math.PI * 2);
       s.fill();
     }
-    for (let i = 0; i < 650; i++) {
-      s.fillStyle = `rgba(255,255,255,${0.02 + rand() * 0.05})`;
-      s.fillRect(rand() * W, rand() * H, 1, 1);
+    for (let i = 0; i < 550; i++) {
+      s.fillStyle = `rgba(255,255,255,${(0.02 + rand() * 0.06).toFixed(3)})`;
+      s.fillRect(rand() * sw, rand() * sh, 1, 1);
     }
     return smokeCanvasRef.current;
   };
 
-  const drawBackground = (ctx: CanvasRenderingContext2D, time: number) => {
-    const canvas = canvasRef.current!;
-    const W = canvas.width;
-    const H = canvas.height;
-    const M = Math.round(Math.min(W, H) * 0.1);
-    if (bgImageRef.current) {
-      renderBackgroundCanvas();
+  const ensureCenterShadow = (): HTMLCanvasElement => {
+    if (centerShadowRef.current) return centerShadowRef.current;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const s = c.getContext('2d')!;
+    const g = s.createRadialGradient(64, 64, 14, 64, 64, 64);
+    g.addColorStop(0, 'rgba(2,4,10,0.88)');
+    g.addColorStop(0.55, 'rgba(2,4,10,0.58)');
+    g.addColorStop(1, 'rgba(2,4,10,0)');
+    s.fillStyle = g;
+    s.fillRect(0, 0, 128, 128);
+    centerShadowRef.current = c;
+    return c;
+  };
+
+  const ensureParticleSprites = () => {
+    const st = stateRef.current;
+    const key = `${st.palette}|${st.customColorA}|${st.customColorB}|${Math.round(st.brightness * 100)}`;
+    if (bokehSpriteRef.current && leafSpriteRef.current && spriteKeyRef.current === key) return;
+    spriteKeyRef.current = key;
+
+    const cRgb = getPaletteColor(0.22).slice(4, -1);
+    const cRgb2 = getPaletteColor(0.52).slice(4, -1);
+
+    // 1) Sprite suave de bokeh / flash de luz (sem custo de filter('blur'))
+    const bs = bokehSpriteRef.current ?? document.createElement('canvas');
+    bs.width = 96;
+    bs.height = 96;
+    const bctx = bs.getContext('2d')!;
+    bctx.clearRect(0, 0, 96, 96);
+    const bg = bctx.createRadialGradient(48, 48, 2, 48, 48, 46);
+    bg.addColorStop(0, 'rgba(255,255,255,0.95)');
+    bg.addColorStop(0.22, `rgba(${cRgb},0.78)`);
+    bg.addColorStop(0.58, `rgba(${cRgb2},0.28)`);
+    bg.addColorStop(1, `rgba(${cRgb},0)`);
+    bctx.fillStyle = bg;
+    bctx.fillRect(0, 0, 96, 96);
+    bokehSpriteRef.current = bs;
+
+    // 2) Sprite suave de folha / rasto de luz curvo passando frente à câmara
+    const ls = leafSpriteRef.current ?? document.createElement('canvas');
+    ls.width = 128;
+    ls.height = 96;
+    const lctx = ls.getContext('2d')!;
+    lctx.clearRect(0, 0, 128, 96);
+    lctx.save();
+    lctx.translate(64, 48);
+    // Camadas suaves concêntricas para simular desfoque óptico na frente da lente
+    const layers = [
+      { scale: 1.0, alpha: 0.14, col: `rgba(${cRgb2},1)` },
+      { scale: 0.82, alpha: 0.28, col: `rgba(${cRgb},1)` },
+      { scale: 0.62, alpha: 0.52, col: `rgba(${cRgb},1)` },
+      { scale: 0.36, alpha: 0.72, col: 'rgba(255,255,255,1)' },
+    ];
+    for (let i = 0; i < layers.length; i++) {
+      const ly = layers[i];
+      lctx.save();
+      lctx.scale(ly.scale, ly.scale);
+      lctx.fillStyle = ly.col;
+      lctx.globalAlpha = ly.alpha;
+      lctx.beginPath();
+      lctx.moveTo(-54, 14);
+      lctx.bezierCurveTo(-18, -32, 22, -28, 56, -4);
+      lctx.bezierCurveTo(22, 24, -18, 28, -54, 14);
+      lctx.closePath();
+      lctx.fill();
+      lctx.restore();
     }
+    lctx.restore();
+    leafSpriteRef.current = ls;
+  };
+
+  const drawBackground = (
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    time: number,
+    cx: number,
+    cy: number,
+    baseR: number
+  ) => {
+    const st = stateRef.current;
+    const M = Math.round(Math.min(W, H) * 0.12);
+    const out = audioOutRef.current;
+    const impact = clamp(st.pulse, 0, 2.5);
+    const subBass = clamp(out.subBass || 0, 0, 1);
+    const bgExp = clamp(bgExposureRef.current, 0, 1);
+    const bgScale = 1.02 + bgExp * 0.055 * (0.35 + impact * 0.65);
+
+    if (bgImageRef.current) {
+      renderBackgroundCanvas(W, H);
+    }
+
+    const smoke = ensureSmokeCanvas(W, H);
+    const driftX = Math.sin(time * 0.16) * (W * 0.018);
+    const driftY = Math.cos(time * 0.12) * (H * 0.011);
+
+    // Base All-Black absoluta
+    ctx.fillStyle = '#020307';
+    ctx.fillRect(-M, -M, W + M * 2, H + M * 2);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(bgScale, bgScale);
+    ctx.translate(-cx, -cy);
+
+    // O slider bgDim (0 = mais visível, 0.95 = quase todo preto) controla estritamente a presença da imagem de fundo
+    const userVis = clamp(1 - st.bgDim, 0.03, 1);
+
     if (bgCanvasRef.current) {
+      // Anima suavemente a visibilidade entre repouso escuro e clareamento orgânico nos drops (sem estourar nem piscar)
+      const restVis = userVis * (st.bgDim < 0.35 ? 0.36 : 0.18);
+      const peakVis = userVis * 0.54 * bgExp;
+      const imgAlpha = clamp(restVis + peakVis, 0.02, 0.78);
+
+      ctx.save();
+      ctx.globalAlpha = imgAlpha;
       ctx.drawImage(bgCanvasRef.current, -M, -M, W + M * 2, H + M * 2);
+      ctx.restore();
+
+      // Tinge a imagem escura no tom da paleta sem adicionar clarão branco
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.62;
+      ctx.fillStyle = getPaletteColor(0.32 + subBass * 0.18);
+      ctx.fillRect(-M, -M, W + M * 2, H + M * 2);
+      ctx.restore();
+
+      // Eco radial sutil apenas nos drops pesados (nunca acumula camadas brancas)
+      if (bgExp > 0.25 && userVis > 0.06 && (st.glow || impact > 0.25)) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1.045 + bgExp * 0.03, 1.045 + bgExp * 0.03);
+        ctx.translate(-cx, -cy);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = clamp(bgExp * userVis * 0.15, 0, 0.14);
+        ctx.drawImage(bgCanvasRef.current, -M + driftX * 0.35, -M + driftY * 0.35, W + M * 2, H + M * 2);
+        ctx.restore();
+      }
     } else {
       const key = W + 'x' + H;
       if (!bgGradRef.current || bgGradRef.current.key !== key) {
-        const g = ctx.createRadialGradient(W / 2, H * 0.42, 60, W / 2, H / 2, Math.max(W, H) * 0.75);
-        g.addColorStop(0, '#171728');
-        g.addColorStop(0.55, '#0b0b14');
-        g.addColorStop(1, '#050508');
+        const g = ctx.createRadialGradient(W / 2, H * 0.44, 40, W / 2, H / 2, Math.max(W, H) * 0.78);
+        g.addColorStop(0, '#09121e');
+        g.addColorStop(0.52, '#04060b');
+        g.addColorStop(1, '#020306');
         bgGradRef.current = { key, grad: g };
       }
       ctx.fillStyle = bgGradRef.current.grad;
       ctx.fillRect(-M, -M, W + M * 2, H + M * 2);
     }
-    const smoke = ensureSmokeCanvas();
-    const driftX = Math.sin(time * 0.05) * (W * 0.016);
-    const driftY = Math.cos(time * 0.037) * (H * 0.008);
+
+    // Nebulosa atmosférica escura all-black animada suavemente por bgExp
     ctx.save();
-    ctx.globalAlpha = clamp((bgImageRef.current ? 0.32 : 0.5) + (levelsRef.current.ringDrive || 0) * 0.05, 0, 0.65);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = clamp((bgImageRef.current ? 0.05 : 0.22) + bgExp * 0.24, 0.04, 0.32);
     ctx.drawImage(smoke, -M + driftX, -M + driftY, W + M * 2, H + M * 2);
+    ctx.restore();
+
+    // Véu de escurecimento all-black com transição animada (escurece suavemente entre batidas, nunca apaga/acende seco)
+    const darkness = clamp(0.32 + st.bgDim * 0.58 - bgExp * 0.24 * userVis, 0.14, 0.96);
+    ctx.fillStyle = `rgba(2,3,8,${darkness.toFixed(3)})`;
+    ctx.fillRect(-M, -M, W + M * 2, H + M * 2);
+
+    // Máscara suave escura atrás do centro para manter a logo e o anel recortados em destaque
+    const cShadow = ensureCenterShadow();
+    const shadowR = baseR * 2.55;
+    ctx.save();
+    ctx.globalAlpha = clamp(0.62 + bgExp * 0.22, 0.45, 0.9);
+    ctx.drawImage(cShadow, cx - shadowR, cy - shadowR, shadowR * 2, shadowR * 2);
+    ctx.restore();
+
     ctx.restore();
   };
 
-  const drawAmbientGeometry = (ctx: CanvasRenderingContext2D, cx: number, cy: number, time: number) => {
-    const canvas = canvasRef.current!;
-    const minDim = Math.min(canvas.width, canvas.height);
+  const drawAmbientGeometry = (
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    W: number,
+    H: number,
+    time: number
+  ) => {
+    const minDim = Math.min(W, H);
     const drive = clamp(levelsRef.current.ringDrive || 0, 0, 1);
     ctx.save();
     ctx.lineWidth = Math.max(1, minDim * 0.0015);
-    const rings = [
-      { r: 0.4, speed: 14, col: 0.25 },
-      { r: 0.46, speed: -9, col: 0.55 },
-    ];
     const cs = clamp(stateRef.current.centerSize, 0.35, 1.7);
-    for (const ring of rings) {
+    for (let i = 0; i < AMBIENT_RINGS.length; i++) {
+      const ring = AMBIENT_RINGS[i];
       ctx.strokeStyle = getPaletteColor(ring.col);
       ctx.globalAlpha = 0.045 + drive * 0.04;
       ctx.setLineDash([minDim * 0.035, minDim * 0.05]);
@@ -647,14 +844,50 @@ export function useVisualizer(): VisualizerControls {
     ctx.restore();
   };
 
+  const drawExpandingRings = (
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    W: number,
+    H: number
+  ) => {
+    const out = audioOutRef.current;
+    const rings = out.pulseRings;
+    const limitR = Math.min(cx, cy, W - cx, H - cy) * 0.96;
+    const minDim = Math.min(W, H);
+    const subBoost = out.subBass * 0.18 + out.transient * 0.12;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < rings.length; i++) {
+      const ring = rings[i];
+      if (!ring.active) continue;
+      const p = clamp(ring.age / ring.maxLife, 0, 1);
+      const eased = 1 - Math.pow(1 - p, 2.2);
+      const radius = R * 1.06 + eased * (limitR - R * 1.06) * (0.72 + ring.strength * 0.28 + subBoost);
+      const alpha = (1 - p) * (0.28 + ring.strength * 0.32);
+      if (alpha <= 0.01) continue;
+      ctx.strokeStyle = getPaletteColor((ring.hueSeed + p * 0.35) % 1);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = Math.max(1.2, minDim * 0.0032 * (1 - p * 0.6) * (0.7 + ring.strength * 0.6));
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
   const drawLogoShine = (ctx: CanvasRenderingContext2D, cx: number, cy: number, R: number, time: number) => {
-    const p = (time - shineStartRef.current) / 0.55;
+    const p = (time - shineStartRef.current) / 0.48;
     if (p < 0 || p > 1) return;
     const env = Math.sin(Math.PI * p);
-    const startX = cx - R * 1.45 + p * R * 2.9;
-    const g = ctx.createLinearGradient(startX - R * 0.5, cy + R * 0.75, startX + R * 0.5, cy - R * 0.75);
+    const startX = cx - R * 1.55 + p * R * 3.1;
+    const g = ctx.createLinearGradient(startX - R * 0.55, cy + R * 0.85, startX + R * 0.55, cy - R * 0.85);
     g.addColorStop(0, 'rgba(255,255,255,0)');
-    g.addColorStop(0.5, `rgba(255,255,255,${(0.3 * env).toFixed(3)})`);
+    g.addColorStop(0.42, `rgba(255,255,255,${(0.18 * env).toFixed(3)})`);
+    g.addColorStop(0.5, `rgba(255,255,255,${(0.52 * env).toFixed(3)})`);
+    g.addColorStop(0.58, `rgba(255,255,255,${(0.18 * env).toFixed(3)})`);
     g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
@@ -669,44 +902,53 @@ export function useVisualizer(): VisualizerControls {
     lightweight = false
   ): number => {
     const st = stateRef.current;
-    const ringDrive = clamp(levelsRef.current.ringDrive || 0, 0, 1);
+    const out = audioOutRef.current;
+    const ringDrive = clamp(out.ringDrive || 0, 0, 1);
     const kickC = beatKickRef.current;
+    const impact = clamp(st.pulse, 0, 2.5);
     const pulseR =
       R *
       clamp(
-        0.86 + ringDrive * 0.24 * clamp(st.pulse, 0.3, 1.8) + kickC * 0.1 * clamp(st.pulse, 0, 1.6),
-        0.62,
+        0.85 + ringDrive * 0.21 * clamp(impact, 0.25, 1.8) + kickC * 0.13 * clamp(impact, 0, 1.7),
+        0.65,
         1.45
       );
+    const logoTilt =
+      camTiltRef.current * 0.45 +
+      kickC * Math.sin(time * 29.3) * 0.042 * clamp(impact, 0.2, 1.8);
+    const chromaAmt = clamp((kickC * 0.72 + out.transient * 0.48 - 0.14) * (0.35 + impact * 0.65), 0, 1);
 
     if (lightweight) {
       const halo = ctx.createRadialGradient(cx, cy, pulseR * 0.4, cx, cy, pulseR * 2.4);
-      halo.addColorStop(0, samplePalette(0.15 + levelsRef.current.mid * 0.3, 0.1 + ringDrive * 0.12));
+      halo.addColorStop(0, samplePalette(0.15 + out.mid * 0.3, 0.14 + ringDrive * 0.18));
       halo.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = halo;
       ctx.beginPath();
       ctx.arc(cx, cy, pulseR * 2.4, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = samplePalette(0.3 + levelsRef.current.mid * 0.3, 0.9);
+      ctx.fillStyle = samplePalette(0.3 + out.mid * 0.3, 0.92);
       ctx.beginPath();
       ctx.arc(cx, cy, pulseR, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = samplePalette(0.35 + ringDrive * 0.3, 0.75);
-      ctx.lineWidth = Math.max(2, pulseR * 0.035);
+      ctx.strokeStyle = samplePalette(0.35 + ringDrive * 0.3, 0.85);
+      ctx.lineWidth = Math.max(2, pulseR * 0.038);
       ctx.beginPath();
-      ctx.arc(cx, cy, pulseR + 3, 0, Math.PI * 2);
+      ctx.arc(cx, cy, pulseR + 2, 0, Math.PI * 2);
       ctx.stroke();
       return pulseR;
     }
 
-    const halo = ctx.createRadialGradient(cx, cy, pulseR * 0.4, cx, cy, pulseR * 2.15);
-    halo.addColorStop(0, samplePalette(0.15 + levelsRef.current.mid * 0.3, st.glow ? 0.14 + ringDrive * 0.14 : 0.09 + ringDrive * 0.11));
+    const halo = ctx.createRadialGradient(cx, cy, pulseR * 0.38, cx, cy, pulseR * 2.45);
+    halo.addColorStop(
+      0,
+      samplePalette(0.18 + out.mid * 0.28, st.glow ? 0.18 + ringDrive * 0.22 + kickC * 0.12 : 0.1 + ringDrive * 0.12)
+    );
     halo.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(cx, cy, pulseR * 2.15, 0, Math.PI * 2);
+    ctx.arc(cx, cy, pulseR * 2.45, 0, Math.PI * 2);
     ctx.fill();
 
     if (bgAvatarCanvasRef.current) {
@@ -714,28 +956,51 @@ export function useVisualizer(): VisualizerControls {
       ctx.beginPath();
       ctx.arc(cx, cy, pulseR, 0, Math.PI * 2);
       ctx.clip();
-      ctx.drawImage(bgAvatarCanvasRef.current, cx - pulseR, cy - pulseR, pulseR * 2, pulseR * 2);
+      ctx.translate(cx, cy);
+      ctx.rotate(logoTilt);
+      ctx.drawImage(bgAvatarCanvasRef.current, -pulseR, -pulseR, pulseR * 2, pulseR * 2);
+      ctx.rotate(-logoTilt);
+      ctx.translate(-cx, -cy);
       drawLogoShine(ctx, cx, cy, pulseR, time);
+      if (kickC > 0.2) {
+        ctx.fillStyle = samplePalette(0.25, kickC * 0.14);
+        ctx.fillRect(cx - pulseR, cy - pulseR, pulseR * 2, pulseR * 2);
+      }
       ctx.restore();
     } else {
-      const g = ctx.createRadialGradient(cx - pulseR * 0.35, cy - pulseR * 0.4, pulseR * 0.1, cx, cy, pulseR);
-      g.addColorStop(0, getPaletteColor(0.55 + levelsRef.current.treble * 0.25));
-      g.addColorStop(0.6, getPaletteColor(0.25 + levelsRef.current.mid * 0.35));
-      g.addColorStop(1, getPaletteColor(0.05));
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(logoTilt);
+      const g = ctx.createRadialGradient(-pulseR * 0.3, -pulseR * 0.36, pulseR * 0.08, 0, 0, pulseR);
+      g.addColorStop(0, getPaletteColor(0.5 + out.treble * 0.25));
+      g.addColorStop(0.52, getPaletteColor(0.2 + out.mid * 0.35));
+      g.addColorStop(1, 'rgba(4,8,18,0.96)');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(cx, cy, pulseR, 0, Math.PI * 2);
+      ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
       ctx.fill();
 
-      const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, pulseR * 0.55);
-      core.addColorStop(0, 'rgba(255,255,255,0.5)');
+      // Emblema geométrico central para acompanhar a rotação e o brilho nos drops
+      const er = pulseR * 0.44;
+      ctx.strokeStyle = `rgba(255,255,255,${(0.45 + kickC * 0.45).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.8, pulseR * 0.045);
+      ctx.beginPath();
+      ctx.moveTo(0, -er);
+      ctx.lineTo(er * 0.86, er * 0.55);
+      ctx.lineTo(-er * 0.86, er * 0.55);
+      ctx.closePath();
+      ctx.stroke();
+
+      const core = ctx.createRadialGradient(0, 0, 0, 0, 0, pulseR * 0.58);
+      core.addColorStop(0, `rgba(255,255,255,${(0.28 + kickC * 0.32).toFixed(3)})`);
       core.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = core;
       ctx.beginPath();
-      ctx.arc(cx, cy, pulseR * 0.55, 0, Math.PI * 2);
+      ctx.arc(0, 0, pulseR * 0.58, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
 
-      if (time - shineStartRef.current <= 0.55 && time - shineStartRef.current >= 0) {
+      if (time - shineStartRef.current <= 0.48 && time - shineStartRef.current >= 0) {
         ctx.save();
         ctx.beginPath();
         ctx.arc(cx, cy, pulseR, 0, Math.PI * 2);
@@ -745,43 +1010,63 @@ export function useVisualizer(): VisualizerControls {
       }
     }
 
-    // Cheap layered glow instead of expensive CPU shadowBlur
-    const borderW = Math.max(1.5, pulseR * 0.035);
-    const borderCol = getPaletteColor(0.35 + ringDrive * 0.3);
+    const borderW = Math.max(1.8, pulseR * 0.042);
+    const borderCol = getPaletteColor(0.32 + ringDrive * 0.3);
     ctx.save();
-    ctx.strokeStyle = borderCol;
-    if (st.glow) {
-      ctx.globalAlpha = 0.22;
-      ctx.lineWidth = borderW * 3;
+    if (chromaAmt > 0.1) {
+      const sp = pulseR * 0.032 * chromaAmt;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineWidth = borderW * 1.1;
+      ctx.globalAlpha = 0.55 * chromaAmt;
+      ctx.strokeStyle = '#00f5ff';
       ctx.beginPath();
-      ctx.arc(cx, cy, pulseR + 3, 0, Math.PI * 2);
+      ctx.arc(cx - sp, cy - sp * 0.35, pulseR + 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#ff1e6e';
+      ctx.beginPath();
+      ctx.arc(cx + sp, cy + sp * 0.35, pulseR + 2, 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = borderCol;
+    if (st.glow) {
+      ctx.globalAlpha = 0.28 + kickC * 0.22;
+      ctx.lineWidth = borderW * 3.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, pulseR + 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.92;
     ctx.lineWidth = borderW;
     ctx.beginPath();
-    ctx.arc(cx, cy, pulseR + 3, 0, Math.PI * 2);
+    ctx.arc(cx, cy, pulseR + 2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.32 + kickC * 0.55;
+    ctx.lineWidth = Math.max(1.1, borderW * 0.45);
+    ctx.beginPath();
+    ctx.arc(cx, cy, pulseR + 2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
 
-    if (st.ring && timeDataRef.current && audioRef.current?.src) {
+    const td = analyserInputRef.current.timeData;
+    if (st.ring && td && (audioRef.current?.src || decodedRef.current || exportActiveRef.current)) {
       const N = 160;
-      const rr = pulseR * 1.1;
+      const rr = pulseR * 1.09;
       const vals = ringValsRef.current;
-      const td = timeDataRef.current;
       for (let i = 0; i < N; i++) {
         let v = (td[Math.floor((i / N) * (td.length - 1))] - 128) / 128;
-        v = Math.sign(v) * Math.max(0, Math.abs(v) - 0.06);
+        v = Math.sign(v) * Math.max(0, Math.abs(v) - 0.05);
         vals[i] = v;
       }
       const smooth = smoothCircularInto(vals, N, 2);
       const amp = (rr * 0.16 * (0.25 + ringDrive * 1.1) * clamp(st.sensitivity, 0.4, 1.8)) / 1.2;
       ctx.save();
-      ctx.strokeStyle = `rgba(255,255,255,${(0.3 + ringDrive * 0.3).toFixed(3)})`;
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = `rgba(255,255,255,${(0.32 + ringDrive * 0.35).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       for (let i = 0; i <= N; i++) {
-        const a = (i / N) * Math.PI * 2;
+        const a = -Math.PI / 2 + (i / N) * Math.PI * 2;
         const rad = rr + smooth[i % N] * amp;
         const x = cx + Math.cos(a) * rad;
         const y = cy + Math.sin(a) * rad;
@@ -800,62 +1085,70 @@ export function useVisualizer(): VisualizerControls {
     cx: number,
     cy: number,
     R: number,
+    W: number,
+    H: number,
     time: number
   ) => {
     const st = stateRef.current;
-    const canvas = canvasRef.current!;
-    const W = canvas.width;
-    const H = canvas.height;
     const minDim = Math.min(W, H);
-    const limitR = Math.min(cx, cy, W - cx, H - cy) * 0.97;
-    const ringDrive = clamp(levelsRef.current.ringDrive || 0, 0, 1);
+    const limitR = Math.min(cx, cy, W - cx, H - cy) * 0.96;
+    const out = audioOutRef.current;
+    const ringDrive = clamp(out.ringDrive || 0, 0, 1);
+    const subBass = clamp(out.subBass || 0, 0, 1);
+    const transient = clamp(out.transient || 0, 0, 1);
     const kick = beatKickRef.current;
     const impact = st.pulse;
     const N = 96;
-    const radii = [0.34, 0.42, 0.5, 0.58];
-    const speeds = [1, -0.7, 0.55, -1.25];
-    const teethCounts = [14, 18, 22, 27];
+    const radSrc = out.radialValues;
+    const radCount = out.radialCount || 128;
     const dt = dtRef.current;
     const kAtt = 1 - Math.exp(-dt * 85);
-    const kRel = 1 - Math.exp(-dt * 48);
+    const kRel = 1 - Math.exp(-dt * 42);
     const points = pointsRef.current;
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineJoin = 'miter';
-    ctx.miterLimit = 16;
+    ctx.miterLimit = 14;
     ctx.lineCap = 'round';
 
-    for (let r = 0; r < radii.length; r++) {
+    for (let r = 0; r < PERMANENT_RING_RADII.length; r++) {
       const cs = clamp(st.centerSize, 0.35, 1.7);
-      const baseR = Math.min(minDim * radii[r] * cs, limitR * 0.7);
+      const baseR = Math.min(minDim * PERMANENT_RING_RADII[r] * cs, limitR * 0.7);
       if (baseR < R * 1.45) continue;
-      const rot = rotationRef.current * speeds[r] + time * 0.05 * (r % 2 ? -1 : 1);
+      const rot = rotationRef.current * PERMANENT_RING_SPEEDS[r] + time * 0.045 * (r % 2 ? -1 : 1);
       const teethPhase = time * (0.9 + r * 0.35) * (r % 2 ? -1 : 1);
-      const amp = minDim * 0.105 * (0.55 + impact * 0.45) * (0.7 + ringDrive * 0.55) * (0.45 + 0.55 * cs);
-      const pulseR = 1 + kick * 0.025 * clamp(impact, 0, 1.6) + ringDrive * 0.012;
+      const amp = minDim * 0.088 * (0.5 + impact * 0.45) * (0.65 + ringDrive * 0.55) * (0.45 + 0.55 * cs);
+      const pulseR = 1 + (subBass * 0.02 + transient * 0.022 + kick * 0.022) * clamp(impact, 0, 1.6);
+      const teethCount = PERMANENT_RING_TEETH[r];
 
       for (let i = 0; i < N; i++) {
-        const srcIdx = (i + r * 17) % N;
-        const target = barTarget(srcIdx, N, time, true);
+        const fIdx = ((i / N) * radCount + r * (radCount / 4)) % radCount;
+        const i0 = Math.floor(fIdx);
+        const i1 = (i0 + 1) % radCount;
+        const frac = fIdx - i0;
+        const target = radSrc[i0] * (1 - frac) + radSrc[i1] * frac;
+
         const si = r * N + i;
         const prev = ringSmoothRef.current[si] || 0;
         const v = lerp(prev, target, target > prev ? kAtt : kRel);
         ringSmoothRef.current[si] = v;
 
-        const spike = Math.pow(v, 1.35);
+        const spike = Math.pow(v, 1.25);
         const trR = clamp((target - (ringPrevRef.current[si] || 0)) * 2.2, 0, 1);
         ringPrevRef.current[si] = target;
+
+        const theta = -Math.PI / 2 + (i / N) * Math.PI * 2;
         const a =
           rot +
-          (i / N) * Math.PI * 2 +
-          Math.sin(i * 0.22 + time * 1.8 + r * 2.1) * 0.012 * (1 + ringDrive * 2);
-        const teeth = Math.pow(Math.abs(Math.sin((a * teethCounts[r]) / 2 + teethPhase)), 3.5);
-        const env = 0.3 + 0.7 * v;
+          theta +
+          Math.sin(theta * 3 + time * 1.8 + r * 2.1) * 0.008 * (1 + ringDrive * 1.4);
+        const teeth = Math.pow(Math.abs(Math.sin((theta * teethCount) / 2 + teethPhase)), 3.2);
+        const env = 0.25 + 0.75 * v;
         const dispN =
-          spike * 0.95 * (0.8 + trR * 0.5) +
-          teeth * env * (0.5 + kick * 1.05 + ringDrive * 0.65) -
-          (1 - v) * 0.16;
+          spike * 0.85 * (0.8 + trR * 0.45) +
+          teeth * env * (0.4 + transient * 0.75 + subBass * 0.45) -
+          (1 - v) * 0.1;
         const rad = Math.max(baseR * pulseR + dispN * amp, 4);
         points[i].x = cx + Math.cos(a) * rad;
         points[i].y = cy + Math.sin(a) * rad;
@@ -863,30 +1156,29 @@ export function useVisualizer(): VisualizerControls {
 
       const hue = (0.12 + r * 0.19 + ringDrive * 0.15) % 1;
       const col = getPaletteColor(hue);
-      traceClosedSmoothPath(ctx, points, N, 0);
+      traceClosedSmoothPath(ctx, points, N, 0.18);
       ctx.strokeStyle = col;
-      ctx.globalAlpha = 0.55;
-      ctx.lineWidth = clamp(minDim * 0.0028, 1.2, 3);
+      ctx.globalAlpha = 0.34 + kick * 0.14;
+      ctx.lineWidth = clamp(minDim * 0.0022, 1, 2.5);
       ctx.stroke();
 
-      // Batch all radial streaks of this ring into a single draw call
       ctx.beginPath();
       let hasStreaks = false;
       for (let i = 0; i < N; i++) {
         const si = r * N + i;
         const v = ringSmoothRef.current[si];
-        if (v < 0.55) continue;
+        if (v < 0.56) continue;
         const dx = points[i].x - cx;
         const dy = points[i].y - cy;
         const len = Math.hypot(dx, dy) || 1;
-        const sl = minDim * 0.012 * v * (0.5 + kick);
+        const sl = minDim * 0.011 * v * (0.5 + kick);
         ctx.moveTo(points[i].x, points[i].y);
         ctx.lineTo(points[i].x + (dx / len) * sl, points[i].y + (dy / len) * sl);
         hasStreaks = true;
       }
       if (hasStreaks) {
-        ctx.globalAlpha = 0.28;
-        ctx.lineWidth = Math.max(1.2, minDim * 0.002);
+        ctx.globalAlpha = 0.22;
+        ctx.lineWidth = Math.max(1.1, minDim * 0.0018);
         ctx.stroke();
       }
     }
@@ -894,117 +1186,165 @@ export function useVisualizer(): VisualizerControls {
     ctx.restore();
   };
 
-  const contourValue = (idx: number, count: number, time: number): { v: number; tr: number } => {
-    const target = barTarget(idx, count, time, true);
-    const dt = dtRef.current;
-    const prevS = contourSmoothRef.current[idx] || 0;
-    const prevT = contourPrevRef.current[idx] || 0;
-    const v = lerp(prevS, target, 1 - Math.exp(-dt * (target > prevS ? 95 : 30)));
-    contourSmoothRef.current[idx] = v;
-    const tr = clamp((target - prevT) * 2.2, 0, 1);
-    contourPrevRef.current[idx] = target;
-    const o = contourOutRef.current;
-    o.v = v;
-    o.tr = tr;
-    return o;
-  };
-
-  const drawCircular = (ctx: CanvasRenderingContext2D, cx: number, cy: number, R: number, time: number) => {
+  const drawCircular = (
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    W: number,
+    H: number,
+    time: number
+  ) => {
     const st = stateRef.current;
-    const canvas = canvasRef.current!;
-    const W = canvas.width;
-    const H = canvas.height;
-    const count = clamp(Math.round(st.bars), 64, 180);
+    const out = audioOutRef.current;
+    const count = clamp(out.radialCount || Math.round(st.bars), 64, 180);
 
-    const ringDrive = clamp(levelsRef.current.ringDrive || 0, 0, 1);
-    const bassKick = clamp(ringDrive * st.pulse, 0, 1.4);
+    const ringDrive = clamp(out.ringDrive || 0, 0, 1);
+    const subBass = clamp(out.subBass || 0, 0, 1);
+    const transient = clamp(out.transient || 0, 0, 1);
+    const beat = clamp(out.beat || 0, 0, 1);
+    const dropEnergy = clamp(out.dropEnergy || 0, 0, 1);
+    const kick = beatKickRef.current;
+    const impact = clamp(st.pulse, 0, 2.5);
+    const bassKick = clamp((subBass * 0.55 + beat * 0.42 + kick * 0.3) * impact, 0, 1.45);
 
-    const vals = circValsRef.current;
-    const trans = scratchBRef.current;
-    for (let i = 0; i < count; i++) {
-      const o = contourValue(i, count, time);
-      vals[i] = o.v;
-      trans[i] = o.tr;
-    }
+    const vals = out.radialValues;
+    const trans = out.radialTransients;
 
-    const guideR = R * 1.22;
-    const limitR = Math.min(cx, cy, W - cx, H - cy) * 0.92;
-    const baseR = guideR + bassKick * R * 0.18;
-    const maxDisp = R * 1.05;
-    const ampScale = 0.6 + ringDrive * 1.15;
-    const kickMain = beatKickRef.current;
+    const guideR = R * 1.13;
+    const limitR = Math.min(cx, cy, W - cx, H - cy) * 0.94;
+    const baseR = guideR + bassKick * R * 0.15;
+    // Sem batida -> anel bem fechado; em batidas fracas/médias/fortes -> picos proporcionais que recuam rápido
+    const maxDisp = Math.max(R * 0.85, (limitR - baseR) * 0.96);
+    const ampScale =
+      clamp(0.14 + beat * 0.5 + subBass * 0.38 + dropEnergy * 0.25, 0.14, 1.25) *
+      clamp(0.42 + impact * 0.58, 0.25, 1.85);
+    const kickMain = clamp(Math.max(kick, transient, beat * 0.85), 0, 1);
 
     const points = pointsRef.current;
     for (let i = 0; i < count; i++) {
       const disp =
-        0.85 * vals[i] +
-        0.075 * vals[(i - 1 + count) % count] +
-        0.075 * vals[(i + 1) % count];
+        0.74 * vals[i] +
+        0.13 * vals[(i - 1 + count) % count] +
+        0.13 * vals[(i + 1) % count];
+      // Alinhado ao topo (-PI/2) em correspondência exata com computeAudioFrame
+      const alpha = (i / count) * Math.PI * 2;
+      const theta = -Math.PI / 2 + alpha;
       const a =
-        rotationRef.current +
-        (i / count) * Math.PI * 2 +
-        Math.sin(i * 0.18 - time * 3.1) * 0.008 * (1 + ringDrive);
-      const teeth = Math.pow(Math.abs(Math.sin(a * 8 + time * 0.6)), 3);
-      const env = 0.3 + 0.7 * disp;
+        rotationRef.current * 0.45 +
+        theta +
+        Math.sin(alpha * 3) * 0.008 * (0.4 + ringDrive);
+      const teeth = Math.pow(Math.abs(Math.sin(alpha * 6 + time * 0.35)), 3.0);
+      const env = Math.max(0, disp - 0.01) * 1.02;
       const starDisp =
-        disp * 1.05 * (0.75 + trans[i] * 0.65) +
-        teeth * env * (0.35 + kickMain * 0.85 + ringDrive * 0.5) -
-        (1 - disp) * 0.08;
-      const rad = Math.max(baseR + starDisp * maxDisp * ampScale * 0.62, 4);
+        disp * 1.18 * (0.76 + trans[i] * 0.54) +
+        teeth * env * (0.28 + kickMain * 0.72 + subBass * 0.35);
+      const rawRad = baseR + starDisp * maxDisp * ampScale;
+      // Compressão suave perto da borda para evitar cortes abruptos nos picos extremos
+      const rad = rawRad > limitR ? limitR + (rawRad - limitR) * 0.18 : Math.max(rawRad, 4);
       points[i].x = cx + Math.cos(a) * rad;
       points[i].y = cy + Math.sin(a) * rad;
     }
 
     ctx.save();
-    ctx.lineJoin = 'miter';
-    ctx.miterLimit = 16;
+    ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    ctx.strokeStyle = getPaletteColor(0.3);
-    ctx.globalAlpha = 0.14;
-    ctx.lineWidth = 1.5;
+    // Preenchimento escuro sutil dentro do contorno para manter o centro destacado sobre explosões de luz
+    traceClosedSmoothPath(ctx, points, count, 0.22);
+    ctx.fillStyle = `rgba(2,4,10,${(0.28 + dropEnergy * 0.28).toFixed(3)})`;
+    ctx.fill();
+
+    // Anel guia sutil
+    ctx.strokeStyle = getPaletteColor(0.28);
+    ctx.globalAlpha = 0.16 + kick * 0.1;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.arc(cx, cy, guideR, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.globalCompositeOperation = 'lighter';
 
+    // Split cromático RGB (Cyan / Magenta) durante batidas e drops pesados
+    const chroma = clamp((kick * 0.74 + transient * 0.48 - 0.14) * (0.35 + impact * 0.65), 0, 1);
+    if (chroma > 0.08) {
+      const splitPx = Math.min(W, H) * 0.011 * chroma;
+      const coreW = Math.max(2.2, R * 0.042 * (1 + kick * 0.35));
+
+      ctx.save();
+      ctx.translate(-splitPx, -splitPx * 0.35);
+      traceClosedSmoothPath(ctx, points, count, 0.22);
+      ctx.strokeStyle = '#00f5ff';
+      ctx.globalAlpha = 0.58 * chroma;
+      ctx.lineWidth = coreW * 1.15;
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(splitPx, splitPx * 0.35);
+      traceClosedSmoothPath(ctx, points, count, 0.22);
+      ctx.strokeStyle = '#ff1e6e';
+      ctx.globalAlpha = 0.52 * chroma;
+      ctx.lineWidth = coreW * 1.15;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Eco interior sutil
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.scale(0.93, 0.93);
+    ctx.scale(0.92, 0.92);
     ctx.translate(-cx, -cy);
-    traceClosedSmoothPath(ctx, points, count, 0);
-    ctx.strokeStyle = getPaletteColor(0.5);
-    ctx.globalAlpha = 0.22;
-    ctx.lineWidth = 1.4;
+    traceClosedSmoothPath(ctx, points, count, 0.22);
+    ctx.strokeStyle = getPaletteColor(0.45);
+    ctx.globalAlpha = 0.2 + dropEnergy * 0.12;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.restore();
 
     const grad = ctx.createLinearGradient(cx - limitR, cy - limitR, cx + limitR, cy + limitR);
-    [0.08, 0.42, 0.72, 0.96].forEach((t, i) => grad.addColorStop(i / 3, getPaletteColor(t)));
-    traceClosedSmoothPath(ctx, points, count, 0);
+    for (let i = 0; i < CIRCULAR_GRAD_STOPS.length; i++) {
+      grad.addColorStop(i / 3, getPaletteColor(CIRCULAR_GRAD_STOPS[i]));
+    }
+
+    // Aura neon em camadas (sem shadowBlur para máxima velocidade de exportação)
+    if (st.glow) {
+      traceClosedSmoothPath(ctx, points, count, 0.22);
+      ctx.strokeStyle = grad;
+      ctx.globalAlpha = 0.18 + kick * 0.14;
+      ctx.lineWidth = Math.max(8, R * 0.15);
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.38 + kick * 0.2;
+      ctx.lineWidth = Math.max(4, R * 0.08);
+      ctx.stroke();
+    }
+
+    // Traço principal da paleta
+    traceClosedSmoothPath(ctx, points, count, 0.22);
     ctx.strokeStyle = grad;
-    ctx.globalAlpha = 0.85 + levelsRef.current.level * 0.15;
-    ctx.lineWidth = Math.max(2, R * 0.038);
+    ctx.globalAlpha = 0.88 + out.level * 0.12;
+    ctx.lineWidth = Math.max(2.4, R * 0.044 * (1 + kick * 0.25));
     ctx.stroke();
 
-    traceClosedSmoothPath(ctx, points, count, 0);
+    // Núcleo branco intenso (assinatura neon de alto impacto)
+    traceClosedSmoothPath(ctx, points, count, 0.22);
     ctx.strokeStyle = '#ffffff';
-    ctx.globalAlpha = 0.15 + clamp(bassKick, 0, 1) * 0.18;
-    ctx.lineWidth = 1.2;
+    ctx.globalAlpha = 0.45 + clamp(bassKick, 0, 1) * 0.45;
+    ctx.lineWidth = Math.max(1.4, R * 0.022 * (1 + kick * 0.35));
     ctx.stroke();
 
+    // Raios radiais rápidos nos picos mais intensos
     const minDim = Math.min(W, H);
-    ctx.lineCap = 'round';
     for (let i = 0; i < count; i++) {
-      if (trans[i] < 0.3 || vals[i] < 0.38) continue;
+      if (trans[i] < 0.26 || vals[i] < 0.34) continue;
       const dx = points[i].x - cx;
       const dy = points[i].y - cy;
       const len = Math.hypot(dx, dy) || 1;
-      const sl = minDim * 0.02 * (0.5 + trans[i]) * (0.5 + vals[i]);
+      const sl = minDim * 0.024 * (0.5 + trans[i]) * (0.5 + vals[i]);
       ctx.strokeStyle = getPaletteColor(((i / count) * 0.8 + 0.1) % 1);
-      ctx.globalAlpha = 0.5 * trans[i];
-      ctx.lineWidth = 1 + 2 * trans[i];
+      ctx.globalAlpha = 0.55 * trans[i];
+      ctx.lineWidth = 1.2 + 2.1 * trans[i];
       ctx.beginPath();
       ctx.moveTo(points[i].x, points[i].y);
       ctx.lineTo(points[i].x + (dx / len) * sl, points[i].y + (dy / len) * sl);
@@ -1041,13 +1381,20 @@ export function useVisualizer(): VisualizerControls {
     return out;
   };
 
-  const drawTriangular = (ctx: CanvasRenderingContext2D, cx: number, cy: number, R: number, time: number) => {
+  const drawTriangular = (
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    W: number,
+    H: number,
+    time: number
+  ) => {
     const st = stateRef.current;
-    const canvas = canvasRef.current!;
     const count = st.bars;
-    const minDim = Math.min(canvas.width, canvas.height);
+    const minDim = Math.min(W, H);
     const maxLen = minDim * 0.16;
-    const availR = Math.min(cx, cy, canvas.width - cx, canvas.height - cy) * 0.92;
+    const availR = Math.min(cx, cy, W - cx, H - cy) * 0.92;
     const Rt = clamp(R * 1.85 + levelsRef.current.bass * 16 * (minDim / 1080) * st.pulse, R, Math.max(R, availR - maxLen));
     const rot = -Math.PI / 2 + rotationRef.current * 0.7;
     const verts = vertsRef.current;
@@ -1067,7 +1414,10 @@ export function useVisualizer(): VisualizerControls {
     ctx.lineCap = 'round';
     ctx.strokeStyle = getPaletteColor(0.45);
     ctx.beginPath();
-    verts.forEach((v, i) => (i === 0 ? ctx.moveTo(v.x, v.y) : ctx.lineTo(v.x, v.y)));
+    for (let i = 0; i < verts.length; i++) {
+      if (i === 0) ctx.moveTo(verts[i].x, verts[i].y);
+      else ctx.lineTo(verts[i].x, verts[i].y);
+    }
     ctx.closePath();
     if (st.glow) {
       ctx.globalAlpha = 0.22;
@@ -1109,11 +1459,8 @@ export function useVisualizer(): VisualizerControls {
     ctx.restore();
   };
 
-  const drawVertical = (ctx: CanvasRenderingContext2D, time: number) => {
+  const drawVertical = (ctx: CanvasRenderingContext2D, W: number, H: number, time: number) => {
     const st = stateRef.current;
-    const canvas = canvasRef.current!;
-    const W = canvas.width;
-    const H = canvas.height;
     const count = st.bars;
     const baseY = H * 0.93;
     const maxH = H * 0.6;
@@ -1188,7 +1535,7 @@ export function useVisualizer(): VisualizerControls {
     ctx.restore();
   };
 
-  // ---- Particles (normalized 0..1 coordinates; physics separated from drawing!) ----
+  // ---- Partículas (coordenadas normalizadas 0..1; física separada do desenho) ----
   const allocParticle = (): Particle | null => {
     const pool = particlesRef.current;
     for (let n = 0; n < pool.length; n++) {
@@ -1208,7 +1555,8 @@ export function useVisualizer(): VisualizerControls {
     vx: number,
     vy: number,
     max: number,
-    size: number
+    size: number,
+    layer = 0
   ) => {
     p.active = true;
     p.x = x;
@@ -1218,31 +1566,48 @@ export function useVisualizer(): VisualizerControls {
     p.life = 0;
     p.max = max;
     p.size = size;
-    p.z = 0.3 + rngRef.current() * 0.7;
+    p.layer = layer;
+    p.z = layer === 1 ? 1.25 + rngRef.current() * 1.15 : 0.28 + rngRef.current() * 0.72;
     p.rot = rngRef.current() * Math.PI * 2;
-    p.vr = (rngRef.current() - 0.5) * 2.4;
+    p.vr = (rngRef.current() - 0.5) * (layer === 1 ? 1.6 : 2.6);
     p.kind = Math.floor(rngRef.current() * 3);
     p.seed = rngRef.current();
     p.t = rngRef.current();
   };
 
-  const spawnAmbientParticle = (st: VisualStateSnapshot) => {
+  const spawnAmbientParticle = (st: VisualStateSnapshot, forceForeground = false) => {
     const p = allocParticle();
     if (!p) return;
+    if (forceForeground) {
+      const fromLeft = rngRef.current() < 0.5;
+      const startX = fromLeft ? -0.14 : 1.14;
+      const startY = 0.08 + rngRef.current() * 0.84;
+      const speedX = (fromLeft ? 1 : -1) * (140 + rngRef.current() * 260);
+      const speedY = (rngRef.current() - 0.5) * 90;
+      const fgSize =
+        st.particleStyle === 'leaves'
+          ? 24 + rngRef.current() * 36
+          : st.particleStyle === 'geometric'
+            ? 16 + rngRef.current() * 24
+            : 18 + rngRef.current() * 32;
+      initParticle(p, startX, startY, speedX, speedY, 3.2 + rngRef.current() * 3.8, fgSize, 1);
+      return;
+    }
     const sizeBase =
       st.particleStyle === 'sparks'
-        ? 0.9 + rngRef.current() * 1.6
+        ? 1.1 + rngRef.current() * 1.9
         : st.particleStyle === 'leaves'
-          ? 2.6 + rngRef.current() * 3.8
-          : 2.2 + rngRef.current() * 3.6;
+          ? 2.8 + rngRef.current() * 4.2
+          : 2.3 + rngRef.current() * 3.8;
     initParticle(
       p,
       rngRef.current(),
       rngRef.current(),
-      (rngRef.current() - 0.5) * 22,
-      (rngRef.current() - 0.5) * 18,
-      6 + rngRef.current() * 9,
-      sizeBase
+      (rngRef.current() - 0.5) * 32,
+      (rngRef.current() - 0.5) * 24,
+      5.5 + rngRef.current() * 8.5,
+      sizeBase,
+      0
     );
   };
 
@@ -1251,24 +1616,27 @@ export function useVisualizer(): VisualizerControls {
     if (!st.particles) return;
     const cyNorm = st.mode === 'vertical' ? 0.36 : 0.5;
     const react = st.particleReactivity;
-    const n = Math.round(4 + 16 * react);
+    const n = Math.round(5 + 16 * react);
     for (let i = 0; i < n; i++) {
       const p = allocParticle();
       if (!p) return;
       const a = rngRef.current() * Math.PI * 2;
-      const sp = (60 + rngRef.current() * 260) * (0.35 + react * 0.75);
+      const sp = (80 + rngRef.current() * 280) * (0.4 + react * 0.8);
       const sizeBase =
         st.particleStyle === 'sparks'
-          ? 1 + rngRef.current() * 2.2
+          ? 1.1 + rngRef.current() * 2.4
           : st.particleStyle === 'leaves'
-            ? 2.6 + rngRef.current() * 4
+            ? 2.8 + rngRef.current() * 4.2
             : 2.4 + rngRef.current() * 4;
-      initParticle(p, 0.5, cyNorm, Math.cos(a) * sp, Math.sin(a) * sp, 0.8 + rngRef.current() * 1.4, sizeBase);
+      initParticle(p, 0.5, cyNorm, Math.cos(a) * sp, Math.sin(a) * sp, 0.8 + rngRef.current() * 1.4, sizeBase, 0);
+    }
+    // Dispara ocasionalmente um flash/folha luminosa em primeiro plano na batida
+    if (react > 0.2 && rngRef.current() < 0.55) {
+      spawnAmbientParticle(st, true);
     }
     void time;
   };
 
-  // Physics-only step: runs on every simulation tick without touching Canvas2D
   const updateParticles = (dt: number, time: number) => {
     const st = stateRef.current;
     if (!st.particles || st.particleCount <= 0) return;
@@ -1278,14 +1646,23 @@ export function useVisualizer(): VisualizerControls {
     const pool = particlesRef.current;
     const cyNorm = st.mode === 'vertical' ? 0.36 : 0.5;
 
-    let activeCount = 0;
-    for (let i = 0; i < pool.length; i++) if (pool[i].active) activeCount++;
-    const ambientTarget = Math.round(st.particleCount * 0.55);
-    let toSpawn = ambientTarget - activeCount;
-    while (toSpawn-- > 0) spawnAmbientParticle(st);
+    let bgActive = 0;
+    let fgActive = 0;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) continue;
+      if (pool[i].layer === 1) fgActive++;
+      else bgActive++;
+    }
+    const totalBudget = Math.max(8, Math.round(st.particleCount * 0.65));
+    const fgTarget = clamp(Math.round(totalBudget * 0.14), 4, 22);
+    const bgTarget = Math.max(0, totalBudget - fgTarget);
+    let needBg = bgTarget - bgActive;
+    while (needBg-- > 0) spawnAmbientParticle(st, false);
+    let needFg = fgTarget - fgActive;
+    while (needFg-- > 0) spawnAmbientParticle(st, true);
 
-    const drag0 = Math.exp(-dt * 0.75);
-    const maxSp = 70 + gust * 650;
+    const drag0 = Math.exp(-dt * 0.72);
+    const maxSp = 90 + gust * 720;
     const maxSp2 = maxSp * maxSp;
 
     for (let i = 0; i < pool.length; i++) {
@@ -1297,20 +1674,33 @@ export function useVisualizer(): VisualizerControls {
         continue;
       }
 
+      if (p.layer === 1) {
+        // Partículas de primeiro plano (bokeh / flashes / folhas à frente da câmara)
+        const boost = 1 + gust * 1.85;
+        const waveY = Math.sin(time * 2.2 + p.seed * 14) * 55;
+        p.x += (p.vx * boost * dt) / 1080;
+        p.y += ((p.vy + waveY) * boost * dt) / 1920;
+        p.rot += p.vr * dt * (1 + gust * 1.4);
+        if (p.x < -0.25 || p.x > 1.25 || p.y < -0.25 || p.y > 1.25) {
+          p.active = false;
+        }
+        continue;
+      }
+
       const dx = (p.x - 0.5) * 1080;
       const dy = (p.y - cyNorm) * 1920;
       const dist = Math.hypot(dx, dy) || 1;
       const ux = dx / dist;
       const uy = dy / dist;
       let ax =
-        Math.sin(time * 0.4 + p.seed * 6.28) * 7 +
-        Math.sin(time * 1.7 + p.y * 7.68 + p.seed * 9) * 12 * (0.35 + gust * 1.6);
-      let ay = Math.cos(time * 0.33 + p.seed * 4.2) * 6;
-      ax += ux * gust * 700 * p.z + Math.sin(time * 9 + p.seed * 21) * gust * 260;
-      ay += uy * gust * 700 * p.z + Math.cos(time * 7.7 + p.seed * 17) * gust * 260;
-      if (st.particleStyle === 'leaves') ay += 30 * p.z;
-      else if (st.particleStyle === 'sparks') ay -= 7;
-      else ay += 7;
+        Math.sin(time * 0.45 + p.seed * 6.28) * 12 +
+        Math.sin(time * 1.7 + p.y * 7.68 + p.seed * 9) * 16 * (0.4 + gust * 1.7);
+      let ay = Math.cos(time * 0.36 + p.seed * 4.2) * 10;
+      ax += ux * gust * 760 * p.z + Math.sin(time * 9 + p.seed * 21) * gust * 260;
+      ay += uy * gust * 760 * p.z + Math.cos(time * 7.7 + p.seed * 17) * gust * 260;
+      if (st.particleStyle === 'leaves') ay += 34 * p.z;
+      else if (st.particleStyle === 'sparks') ay -= 14 * (0.6 + p.z * 0.5);
+      else ay += 8;
 
       p.vx += ax * dt;
       p.vy += ay * dt;
@@ -1327,7 +1717,7 @@ export function useVisualizer(): VisualizerControls {
       p.y += (p.vy * dt) / 1920;
       p.rot += p.vr * dt * (1 + gust * 3);
 
-      const m = 0.025;
+      const m = 0.03;
       if (p.x < -m) p.x = 1 + m;
       else if (p.x > 1 + m) p.x = -m;
       if (p.y < -m) p.y = 1 + m;
@@ -1335,12 +1725,9 @@ export function useVisualizer(): VisualizerControls {
     }
   };
 
-  const drawParticleField = (ctx: CanvasRenderingContext2D, time: number) => {
+  const drawParticleField = (ctx: CanvasRenderingContext2D, W: number, H: number, time: number) => {
     const st = stateRef.current;
     if (!st.particles || st.particleCount <= 0) return;
-    const canvas = canvasRef.current!;
-    const W = canvas.width;
-    const H = canvas.height;
     const scale = Math.min(W, H) / 1080;
     const kick = beatKickRef.current;
     const gust = kick * st.particleReactivity;
@@ -1353,13 +1740,13 @@ export function useVisualizer(): VisualizerControls {
 
     for (let i = 0; i < pool.length; i++) {
       const p = pool[i];
-      if (!p.active) continue;
+      if (!p.active || p.layer !== 0) continue;
 
-      const px = p.x * W + parX * (0.15 + p.z * 0.55);
-      const py = p.y * H + parY * (0.15 + p.z * 0.55);
+      const px = p.x * W + parX * (0.2 + p.z * 0.65);
+      const py = p.y * H + parY * (0.2 + p.z * 0.65);
       const fade = clamp(Math.min(p.life / 0.35, (p.max - p.life) / 0.8, 1), 0, 1);
-      const alpha = clamp(fade * (0.22 + 0.78 * p.z) * (0.55 + gust * 0.65), 0, 1);
-      const size = p.size * (0.35 + p.z * 0.9) * scale;
+      const alpha = clamp(fade * (0.26 + 0.74 * p.z) * (0.6 + gust * 0.7), 0, 1);
+      const size = p.size * (0.38 + p.z * 0.92) * scale;
       const col = getPaletteColor(p.t);
 
       if (st.particleStyle === 'leaves') {
@@ -1369,7 +1756,7 @@ export function useVisualizer(): VisualizerControls {
         ctx.fillStyle = col;
         ctx.globalAlpha = alpha * 0.85;
         ctx.beginPath();
-        ctx.ellipse(0, 0, size * 1.5, size * 0.72, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, size * 1.55, size * 0.7, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       } else if (st.particleStyle === 'geometric') {
@@ -1402,25 +1789,75 @@ export function useVisualizer(): VisualizerControls {
         }
         ctx.restore();
       } else {
-        const r = Math.max(0.6, size * 0.55);
-        ctx.fillStyle = col;
+        // Faíscas alongadas no sentido do movimento (como faúlhas cinematográficas em alta velocidade)
+        const speed = Math.hypot(p.vx, p.vy);
+        const ang = speed > 4 ? Math.atan2(p.vy, p.vx) : p.rot;
+        const streak = clamp(size * (1.8 + (speed / 90) * (1.2 + gust * 1.5)), size * 1.4, size * 6.5);
+        const thickness = Math.max(0.8, size * 0.65);
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(ang);
+        ctx.fillStyle = p.kind === 0 ? '#ffffff' : col;
         ctx.globalAlpha = alpha;
         ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, streak, thickness, 0, 0, Math.PI * 2);
         ctx.fill();
-        if (p.kind === 1 && size > 1.2) {
-          const gl = r * 3.2;
-          ctx.strokeStyle = col;
-          ctx.globalAlpha = alpha * 0.65;
-          ctx.lineWidth = Math.max(0.8, scale);
-          ctx.beginPath();
-          ctx.moveTo(px - gl, py);
-          ctx.lineTo(px + gl, py);
-          ctx.moveTo(px, py - gl);
-          ctx.lineTo(px, py + gl);
-          ctx.stroke();
-        }
+        ctx.restore();
       }
+    }
+
+    ctx.restore();
+  };
+
+  // Camada frontal: flashes de luz, bokeh desfocado e folhas luminosas passando à frente da câmara
+  const drawForegroundParticles = (ctx: CanvasRenderingContext2D, W: number, H: number, time: number) => {
+    const st = stateRef.current;
+    if (!st.particles || st.particleCount <= 0) return;
+    ensureParticleSprites();
+    const bokehSprite = bokehSpriteRef.current;
+    const leafSprite = leafSpriteRef.current;
+    if (!bokehSprite || !leafSprite) return;
+
+    const scale = Math.min(W, H) / 1080;
+    const kick = beatKickRef.current;
+    const gust = kick * st.particleReactivity;
+    const pool = particlesRef.current;
+    const parX = parXRef.current;
+    const parY = parYRef.current;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (let i = 0; i < pool.length; i++) {
+      const p = pool[i];
+      if (!p.active || p.layer !== 1) continue;
+
+      const px = p.x * W + parX * (0.95 + p.z * 0.72);
+      const py = p.y * H + parY * (0.95 + p.z * 0.72);
+      const fade = clamp(Math.min(p.life / 0.28, (p.max - p.life) / 0.45, 1), 0, 1);
+      const alpha = clamp(fade * (0.24 + gust * 0.42), 0, 0.75);
+      if (alpha <= 0.015) continue;
+
+      const dirAngle = Math.atan2(p.vy, p.vx);
+      const s = p.size * p.z * scale;
+      ctx.save();
+      ctx.translate(px, py);
+      if (st.particleStyle === 'leaves' || p.kind === 1) {
+        ctx.rotate(dirAngle + Math.sin(time * 2.1 + p.seed * 8) * 0.25);
+        ctx.globalAlpha = alpha * 0.85;
+        const lw = s * 4.2;
+        const lh = s * 2.1;
+        ctx.drawImage(leafSprite, -lw * 0.5, -lh * 0.5, lw, lh);
+      } else {
+        ctx.rotate(dirAngle);
+        ctx.globalAlpha = alpha * 0.78;
+        const stretch = 2.6 + gust * 1.9;
+        const bw = s * stretch * 1.6;
+        const bh = s * 1.5;
+        ctx.drawImage(bokehSprite, -bw * 0.5, -bh * 0.5, bw, bh);
+      }
+      ctx.restore();
     }
 
     ctx.restore();
@@ -1447,13 +1884,12 @@ export function useVisualizer(): VisualizerControls {
     prevShowTimerRef.current = st.showTimer;
 
     const audio = audioRef.current;
-    const hasAudio = !!audio?.src;
-    const elapsed =
-      decodedRef.current || exportActiveRef.current
-        ? Math.max(0, virtualTimeRef.current)
-        : hasAudio
-          ? Math.max(0, audio!.currentTime || 0)
-          : Math.max(0, time - timerStartRef.current);
+    const hasAudio = Boolean(audio?.src || decodedRef.current || exportActiveRef.current);
+    const elapsed = exportActiveRef.current
+      ? Math.max(0, virtualTimeRef.current)
+      : hasAudio
+        ? Math.max(0, audio?.currentTime || virtualTimeRef.current || 0)
+        : Math.max(0, time - timerStartRef.current);
     const text = formatTimer(elapsed);
 
     const beat = clamp(levelsRef.current.beat || 0, 0, 1);
@@ -1492,22 +1928,42 @@ export function useVisualizer(): VisualizerControls {
     const shineEnv = shineAt >= 0 ? Math.sin(Math.PI * clamp(shineAt, 0, 1)) : 0;
 
     const phase = (time * 0.04 + beat * 0.25) % 1;
-    const stops: Array<[number, string]> = [
-      [0, getPaletteColor((phase + 0.05) % 1)],
-      [0.5, getPaletteColor((phase + 0.5) % 1)],
-      [1, getPaletteColor((phase + 0.92) % 1)],
-    ];
+    const stops = timerStopsRef.current;
+    stops[0].off = 0;
+    stops[0].col = getPaletteColor((phase + 0.05) % 1);
+    stops[1].off = 0.5;
+    stops[1].col = getPaletteColor((phase + 0.5) % 1);
+    stops[2].off = 1;
+    stops[2].col = getPaletteColor((phase + 0.92) % 1);
+    let stopCount = 3;
     if (shineAt >= 0 && shineEnv > 0.01) {
       const p0 = clamp(shineAt - 0.16, 0, 1);
       const p1 = clamp(shineAt, 0, 1);
       const p2 = clamp(shineAt + 0.16, 0, 1);
-      stops.push([p0, getPaletteColor((phase + 0.05 + p0 * 0.87) % 1)]);
-      stops.push([p1, `rgba(255,255,255,${(0.25 + shineEnv * 0.75).toFixed(3)})`]);
-      stops.push([p2, getPaletteColor((phase + 0.05 + p2 * 0.87) % 1)]);
+      stops[3].off = p0;
+      stops[3].col = getPaletteColor((phase + 0.05 + p0 * 0.87) % 1);
+      stops[4].off = p1;
+      stops[4].col = `rgba(255,255,255,${(0.25 + shineEnv * 0.75).toFixed(3)})`;
+      stops[5].off = p2;
+      stops[5].col = getPaletteColor((phase + 0.05 + p2 * 0.87) % 1);
+      stopCount = 6;
     }
-    stops.sort((a, b) => a[0] - b[0]);
+    // Insertion sort in-place em no máximo 6 elementos (zero alocações)
+    for (let i = 1; i < stopCount; i++) {
+      const keyOff = stops[i].off;
+      const keyCol = stops[i].col;
+      let j = i - 1;
+      while (j >= 0 && stops[j].off > keyOff) {
+        stops[j + 1].off = stops[j].off;
+        stops[j + 1].col = stops[j].col;
+        j--;
+      }
+      stops[j + 1].off = keyOff;
+      stops[j + 1].col = keyCol;
+    }
+
     const tg = ctx.createLinearGradient(-textW / 2, 0, textW / 2, 0);
-    for (const [off, col] of stops) tg.addColorStop(off, col);
+    for (let i = 0; i < stopCount; i++) tg.addColorStop(stops[i].off, stops[i].col);
 
     if (st.glow) {
       ctx.save();
@@ -1523,8 +1979,9 @@ export function useVisualizer(): VisualizerControls {
     ctx.restore();
   };
 
-  const registerBeatHit = (time: number) => {
-    beatKickRef.current = 1;
+  const registerBeatHit = (time: number, strength = 1) => {
+    const str = clamp(strength, 0.18, 1);
+    beatKickRef.current = Math.max(beatKickRef.current, str);
     lastHitRef.current = time;
     beatCutStartRef.current = time;
     shineStartRef.current = time;
@@ -1532,105 +1989,81 @@ export function useVisualizer(): VisualizerControls {
   };
 
   const updateBeatEvents = (time: number, allowSynth: boolean) => {
-    if (pendingHitRef.current) {
-      pendingHitRef.current = false;
-      registerBeatHit(time);
-    }
-    const b = levelsRef.current.beat || 0;
-    if (allowSynth && b > 0.6 && prevSynthBeatRef.current <= 0.6 && time - lastHitRef.current > 0.15) {
-      registerBeatHit(time);
-    }
-    prevSynthBeatRef.current = b;
-    lastBeatLevelRef.current = b;
-  };
+    const out = audioOutRef.current;
+    if (time < lastHitRef.current) lastHitRef.current = time - 0.15;
 
-  const resetTrackersLite = () => {
-    smInitRef.current = false;
-    beatSlowRef.current = null;
-    beatKickRef.current = 0;
-    pendingHitRef.current = false;
-    prevEnergyRef.current = 0;
-    rawEnergyRef.current = 0;
-    rawValidRef.current = false;
+    if (allowSynth) {
+      const b = out.beat || 0;
+      if (b > 0.55 && prevDemoBeatHitRef.current <= 0.55 && time - lastHitRef.current > 0.15) {
+        registerBeatHit(time, b);
+      }
+      prevDemoBeatHitRef.current = b;
+    } else {
+      const tr = out.transient || 0;
+      const strength = clamp(tr * 0.72 + (out.subBass || 0) * 0.42, 0, 1);
+      if (
+        tr > 0.15 &&
+        (tr - prevTransientHitRef.current > 0.022 || (out.subBass || 0) > 0.42) &&
+        time - lastHitRef.current > 0.13
+      ) {
+        registerBeatHit(time, strength);
+      }
+      prevTransientHitRef.current = tr;
+    }
   };
 
   const resetSim = () => {
-    resetTrackersLite();
+    resetAudioEngineState(audioEngineStateRef.current, audioOutRef.current);
     rotationRef.current = 0;
     camZoomRef.current = 1;
+    camTiltRef.current = 0;
     parXRef.current = 0;
     parYRef.current = 0;
     parCalmRef.current = 1;
-    beatPulseRef.current = 0;
-    ringFastRef.current = 0;
+    beatKickRef.current = 0;
+    bgExposureRef.current = 0;
     lastHitRef.current = -9;
     beatCutStartRef.current = -9;
     shineStartRef.current = -9;
-    levelsRef.current = { bass: 0, sub: 0, mid: 0, treble: 0, level: 0, beat: 0, ringDrive: 0, subBass: 0, midHigh: 0, transient: 0 };
+    prevTransientHitRef.current = 0;
+    prevDemoBeatHitRef.current = 0;
+    levelsRef.current.bass = 0;
+    levelsRef.current.sub = 0;
+    levelsRef.current.subBass = 0;
+    levelsRef.current.mid = 0;
+    levelsRef.current.midHigh = 0;
+    levelsRef.current.high = 0;
+    levelsRef.current.treble = 0;
+    levelsRef.current.level = 0;
+    levelsRef.current.beat = 0;
+    levelsRef.current.ringDrive = 0;
+    levelsRef.current.transient = 0;
+    levelsRef.current.dropEnergy = 0;
     barSmoothRef.current.fill(0);
-    contourSmoothRef.current.fill(0);
-    contourPrevRef.current.fill(0);
     ringSmoothRef.current.fill(0);
     ringPrevRef.current.fill(0);
-    noiseFloorRef.current.fill(255);
-    p95WindowRef.current.fill(0);
-    p95IdxRef.current = 0;
-    autoGainRef.current = 1;
+    exportSmoothFloatRef.current.fill(0);
+    exportSmoothBytesRef.current.fill(0);
     for (const pt of particlesRef.current) pt.active = false;
     particleCursorRef.current = 0;
-    simStepRef.current = -1;
     lastPausedKeyRef.current = null;
     rngRef.current = mulberry32(1337);
   };
 
-  const fillDecoded = (mono: Float32Array, sr: number, t: number, dtSmooth: number) => {
-    if (!freqDataRef.current) freqDataRef.current = new Uint8Array(new ArrayBuffer(1024));
-    if (!timeDataRef.current) timeDataRef.current = new Uint8Array(new ArrayBuffer(2048));
-    computeFrameBytes(mono, Math.floor(t * sr), freqScratchRef.current);
-    {
-      const raw = freqScratchRef.current;
-      const binHz = sr / 2048;
-      const pk = (fMin: number, fMax: number) => {
-        const a = clamp(Math.round(fMin / binHz), 1, raw.length - 1);
-        const b = Math.max(a + 1, clamp(Math.round(fMax / binHz), 1, raw.length - 1));
-        let m = 0;
-        for (let i = a; i < b; i++) if (raw[i] > m) m = raw[i];
-        return m / 255;
-      };
-      rawEnergyRef.current = clamp(
-        Math.pow(pk(20, 90), 1.15) * 1.55 * 0.72 + Math.pow(pk(60, 170), 1.15) * 1.3 * 0.38,
-        0,
-        1
-      );
-      rawValidRef.current = true;
-      // Dynamic noise floor: running minimum per band, slowly decays back up to adapt
-      const nf = noiseFloorRef.current;
-      for (let k = 0; k < raw.length; k++) {
-        const rk = raw[k];
-        if (rk < nf[k]) nf[k] = rk;
-        nf[k] += (255 - nf[k]) * 0.002;
-        raw[k] = clamp(rk - nf[k], 0, 255);
-      }
-    }
-    const sm = smPrevRef.current;
-    if (!smInitRef.current) {
-      sm.set(freqScratchRef.current);
-      smInitRef.current = true;
-    } else {
-      const alpha = 1 - Math.pow(0.45, Math.max(0.001, dtSmooth) * 60);
-      for (let k = 0; k < 1024; k++) sm[k] += (freqScratchRef.current[k] - sm[k]) * alpha;
-    }
-    const fd = freqDataRef.current;
-    for (let k = 0; k < 1024; k++) fd[k] = clamp(Math.round(sm[k]), 0, 255);
-    const td = timeDataRef.current;
-    const tdStart = Math.floor(t * sr) - 1024;
-    for (let i2 = 0; i2 < td.length; i2++) {
-      const idx = tdStart + i2;
-      const sv = idx >= 0 && idx < mono.length ? mono[idx] : 0;
-      td[i2] = clamp(128 + sv * 120, 0, 255);
-    }
-    activeSrRef.current = sr;
-    virtualTimeRef.current = t;
+  const syncLevelsFromOutput = (out: AudioFrameOutput) => {
+    const lv = levelsRef.current;
+    lv.bass = out.bass;
+    lv.sub = out.sub;
+    lv.subBass = out.subBass;
+    lv.mid = out.mid;
+    lv.midHigh = out.midHigh;
+    lv.high = out.high;
+    lv.treble = out.treble;
+    lv.level = out.level;
+    lv.beat = out.beat;
+    lv.ringDrive = out.ringDrive;
+    lv.transient = out.transient;
+    lv.dropEnergy = out.dropEnergy;
   };
 
   const decMono = (dec: DecodedAudio): Float32Array => {
@@ -1645,160 +2078,135 @@ export function useVisualizer(): VisualizerControls {
     return dec.mono;
   };
 
-  const postStep = (dt: number, time: number, mediaDt: number, hasReal: boolean) => {
+  const fillPcmAnalyserBuffers = (
+    mono: Float32Array,
+    sr: number,
+    timeSec: number,
+    dtSmooth: number,
+    initSmooth: boolean,
+    rawBuf: Uint8Array,
+    smoothFloatBuf: Float32Array,
+    smoothBytesOut: Uint8Array,
+    timeBytesOut: Uint8Array
+  ) => {
+    const centerSample = Math.floor(timeSec * sr);
+    computeFrameBytes(mono, centerSample, rawBuf);
+    if (initSmooth) {
+      smoothFloatBuf.set(rawBuf);
+    } else {
+      const alpha = 1 - Math.pow(AUDIO_SMOOTHING_TIME_CONSTANT, Math.max(0.001, dtSmooth) * 60);
+      for (let k = 0; k < AUDIO_BIN_COUNT; k++) {
+        smoothFloatBuf[k] += (rawBuf[k] - smoothFloatBuf[k]) * alpha;
+      }
+    }
+    for (let k = 0; k < AUDIO_BIN_COUNT; k++) {
+      smoothBytesOut[k] = clamp(Math.round(smoothFloatBuf[k]), 0, 255);
+    }
+    const tdStart = centerSample - (AUDIO_FFT_SIZE >> 1);
+    for (let i = 0; i < timeBytesOut.length; i++) {
+      const idx = tdStart + i;
+      const sv = idx >= 0 && idx < mono.length ? mono[idx] : 0;
+      timeBytesOut[i] = clamp(128 + sv * 120, 0, 255);
+    }
+  };
+
+  const postStep = (
+    dt: number,
+    time: number,
+    mediaDt: number,
+    hasReal: boolean,
+    targetCanvas?: HTMLCanvasElement | null
+  ) => {
     const st = stateRef.current;
-    const canvas = canvasRef.current;
+    const canvas = targetCanvas ?? canvasRef.current;
     const minDim = canvas ? Math.min(canvas.width, canvas.height) : 540;
     const parScale = minDim / 1080;
 
-    if (!(hasReal && (levelsRef.current.ringDrive || 0) > 0.05) && !recorderRef.current) {
-      const bw = Math.pow(Math.max(0, Math.sin(time * Math.PI * 2 * 0.95)), 3);
-      beatPulseRef.current = bw;
-      ringFastRef.current = lerp(ringFastRef.current, 0.3 + bw * 0.65, 0.45);
-      beatSlowRef.current = ringFastRef.current;
-    }
-    beatKickRef.current *= Math.exp(-dt * 13);
+    beatKickRef.current *= Math.exp(-dt * 14.5);
     updateBeatEvents(time, !hasReal);
     rotationRef.current += mediaDt * 0.22 * st.rotationSpeed * (0.35 + levelsRef.current.level);
 
-    const impact = st.pulse;
-    const beatLvl = clamp(levelsRef.current.beat || 0, 0, 1);
+    const impact = clamp(st.pulse, 0, 2.5);
+    const out = audioOutRef.current;
+    const beatLvl = clamp(out.beat || 0, 0, 1);
+    const subBass = clamp(out.subBass || 0, 0, 1);
+    const kick = beatKickRef.current;
     const punchAge = time - beatCutStartRef.current;
-    const punch = punchAge >= 0 && punchAge < 0.18 ? 1 - punchAge / 0.18 : 0;
+    const punch = punchAge >= 0 && punchAge < 0.18 ? (1 - punchAge / 0.18) * kick : 0;
+
+    // Envelope suave da exposição do fundo: sobe orgânico nas batidas e escurece com animação contínua no recuo
+    const bgTarget = clamp(
+      (subBass * 0.52 + (out.dropEnergy || 0) * 0.34 + kick * 0.38) * clamp(0.35 + impact * 0.65, 0.25, 1.35),
+      0,
+      1
+    );
+    const bgRate = bgTarget > bgExposureRef.current ? 12.0 : 2.8;
+    bgExposureRef.current = lerp(bgExposureRef.current, bgTarget, 1 - Math.exp(-dt * bgRate));
+
+    // Zoom cinematográfico da câmara: respiro leve nas pausas e soco visível nos drops
     const camTarget =
-      1 +
-      beatLvl * 0.022 * impact +
-      clamp(levelsRef.current.ringDrive || 0, 0, 1) * 0.012 * (0.5 + impact * 0.5) +
-      punch * 0.016 * (0.4 + impact * 0.6);
+      1.012 +
+      beatLvl * 0.048 * impact +
+      subBass * 0.032 * impact +
+      kick * 0.04 * impact +
+      punch * 0.022 * (0.4 + impact * 0.6);
     camZoomRef.current = lerp(
       camZoomRef.current,
       camTarget,
-      1 - Math.exp(-dt * (camTarget > camZoomRef.current ? 18 : 7))
+      1 - Math.exp(-dt * (camTarget > camZoomRef.current ? 24 : 9.5))
     );
 
-    const intensity = clamp(beatLvl * 0.72 + clamp(levelsRef.current.ringDrive || 0, 0, 1) * 0.38, 0, 1);
-    parCalmRef.current = lerp(parCalmRef.current, 1 - intensity, 1 - Math.exp(-dt * 2.2));
-    const calm = parCalmRef.current;
-    const ampX = (10 + 82 * calm) * (0.5 + 0.5 * impact) * parScale;
-    const ampY = ampX * 0.72;
+    // Inclinação flutuante + solavanco angular nas batidas
+    const tiltTarget =
+      (Math.sin(time * 0.58) * 0.018 + Math.cos(time * 0.27 + 0.8) * 0.012) * (0.45 + 0.55 * clamp(impact, 0.3, 1.5)) +
+      kick * Math.sin(time * 23.7) * 0.024 * impact;
+    camTiltRef.current = lerp(camTiltRef.current, tiltTarget, 1 - Math.exp(-dt * 7.5));
+
+    // Movimento orgânico de paralaxe de câmara contínua por toda a cena
+    const intensity = clamp(beatLvl * 0.68 + clamp(out.ringDrive || 0, 0, 1) * 0.32, 0, 1);
+    parCalmRef.current = lerp(parCalmRef.current, 1 - intensity * 0.35, 1 - Math.exp(-dt * 2.5));
+    const swayGain = (0.4 + 0.6 * parCalmRef.current) * (0.45 + 0.55 * clamp(impact, 0.2, 1.8));
+    const ampX = 56 * swayGain * parScale;
+    const ampY = 44 * swayGain * parScale;
     const parTargetX = clamp(
-      ampX * (Math.sin(time * 0.55) * 0.78 + Math.sin(time * 0.21 + 1.3) * 0.5) +
-        beatLvl * impact * 5 * parScale * Math.sin(time * 0.8),
-      -118 * parScale,
-      118 * parScale
+      ampX * (Math.sin(time * 0.62) * 0.72 + Math.sin(time * 0.24 + 1.3) * 0.48) +
+        kick * impact * 14 * parScale * Math.sin(time * 13.7),
+      -96 * parScale,
+      96 * parScale
     );
     const parTargetY = clamp(
-      ampY * (Math.cos(time * 0.47) * 0.78 + Math.cos(time * 0.17 + 0.6) * 0.5) +
-        beatLvl * impact * 4 * parScale * Math.cos(time * 0.63),
-      -110 * parScale,
-      110 * parScale
+      ampY * (Math.cos(time * 0.51) * 0.72 + Math.cos(time * 0.19 + 0.6) * 0.48) +
+        kick * impact * 12 * parScale * Math.cos(time * 11.3),
+      -88 * parScale,
+      88 * parScale
     );
-    const parK = 1 - Math.exp(-dt * 5);
+    const parK = 1 - Math.exp(-dt * 5.2);
     parXRef.current = lerp(parXRef.current, parTargetX, parK);
     parYRef.current = lerp(parYRef.current, parTargetY, parK);
 
-    // Advance particle physics here so drawFrame never mutates simulation state
     updateParticles(dt, time);
   };
 
-  const stepReal = (dt: number, time: number, mediaDt: number) => {
+  const stepAudioAndSim = (
+    dt: number,
+    timeSec: number,
+    analyserData: AnalyserDataInput | null,
+    targetCanvas?: HTMLCanvasElement | null
+  ) => {
     const st = stateRef.current;
-    const s = st.sensitivity;
-    const tb = clamp(Math.pow(bandAverage(20, 160), 1.15) * s * 1.7, 0, 1);
-    const tsub = clamp(Math.pow(bandAverage(20, 90), 1.1) * s * 1.9, 0, 1);
-    const tsubBass = clamp(Math.pow(bandAverage(20, 140), 1.1) * s * 1.9, 0, 1);
-    const tm = clamp(Math.pow(bandAverage(160, 2000), 1.15) * s * 1.55, 0, 1);
-    const tmidHigh = clamp(Math.pow(bandAverage(1000, 8000), 1.15) * s * 1.5, 0, 1);
-    const tt = clamp(Math.pow(bandAverage(2000, 12000), 1.15) * s * 1.5, 0, 1);
-    const energy = clamp(
-      Math.pow(peakBand(20, 90), 1.15) * s * 1.55 * 0.72 +
-        Math.pow(peakBand(60, 170), 1.15) * s * 1.3 * 0.38,
-      0,
-      1
-    );
-    beatPulseRef.current *= Math.exp(-dt * 7);
-    const detEnergy = rawValidRef.current
-      ? Math.max(energy, clamp(rawEnergyRef.current * s * 1.15, 0, 1))
-      : energy;
-
-    // Auto-gain: 95th percentile energy over ~2s window -> quiet beats reach ~0.4
-    const p95Win = p95WindowRef.current;
-    p95Win[p95IdxRef.current] = detEnergy;
-    p95IdxRef.current = (p95IdxRef.current + 1) % p95Win.length;
-    const srt = p95Win.slice().sort((a, b) => a - b);
-    const p95 = srt[Math.floor(0.95 * srt.length)] || 0.01;
-    autoGainRef.current = lerp(autoGainRef.current, 0.4 / Math.max(p95, 0.01), 1 - Math.exp(-dt * 1.0));
-    const gain = clamp(autoGainRef.current, 0.5, 6);
-
-    if (beatSlowRef.current === null) beatSlowRef.current = detEnergy;
-    beatSlowRef.current = lerp(beatSlowRef.current, detEnergy, 1 - Math.exp(-dt * 1.6));
-    const nrg = clamp(detEnergy * gain, 0, 1);
-    const flux = nrg - beatSlowRef.current;
-    if (flux > 0.04) beatPulseRef.current = clamp(beatPulseRef.current + flux * 4.2, 0, 1);
-    const frameFlux = nrg - prevEnergyRef.current;
-    prevEnergyRef.current = nrg;
-    if ((flux > 0.045 || frameFlux > 0.035) && time - lastHitRef.current > 0.12) pendingHitRef.current = true;
-    ringFastRef.current = lerp(
-      ringFastRef.current,
-      nrg,
-      nrg > ringFastRef.current ? 1 - Math.exp(-dt * 90) : 1 - Math.exp(-dt * 10)
-    );
-
-    const kUpLow = 1 - Math.exp(-dt * 90);
-    const kUp = 1 - Math.exp(-dt * 30);
-    const kDown = 1 - Math.exp(-dt * 10);
-    const g = clamp(gain, 0.5, 6);
-    levelsRef.current.bass = lerp(levelsRef.current.bass, clamp(tb * g, 0, 1), tb > levelsRef.current.bass ? kUpLow : kDown);
-    levelsRef.current.sub = lerp(levelsRef.current.sub, clamp(tsub * g, 0, 1), tsub > levelsRef.current.sub ? kUpLow : kDown);
-    levelsRef.current.subBass = lerp(levelsRef.current.subBass, clamp(tsubBass * g, 0, 1), tsubBass > levelsRef.current.subBass ? kUpLow : kDown);
-    levelsRef.current.mid = lerp(levelsRef.current.mid, clamp(tm * g, 0, 1), tm > levelsRef.current.mid ? kUp : kDown);
-    levelsRef.current.midHigh = lerp(levelsRef.current.midHigh, clamp(tmidHigh * g, 0, 1), tmidHigh > levelsRef.current.midHigh ? kUp : kDown);
-    levelsRef.current.treble = lerp(levelsRef.current.treble, clamp(tt * g, 0, 1), tt > levelsRef.current.treble ? kUp : kDown);
-    levelsRef.current.level =
-      levelsRef.current.bass * 0.55 + levelsRef.current.mid * 0.3 + levelsRef.current.treble * 0.15;
-    levelsRef.current.beat = clamp(beatPulseRef.current, 0, 1);
-    levelsRef.current.ringDrive = clamp(
-      shapeResponse(ringFastRef.current, 0.28, 1.6) * 0.8 + Math.pow(levelsRef.current.beat, 1.4) * 0.55,
-      0,
-      1
-    );
-    // Transient: peakBand 20-160Hz with fast attack / slow release
-    const trg = clamp(peakBand(20, 160) * g, 0, 1);
-    const kAttT = 1 - Math.exp(-dt * 120);
-    const kRelT = 1 - Math.exp(-dt * 6);
-    levelsRef.current.transient = lerp(levelsRef.current.transient, trg, trg > levelsRef.current.transient ? kAttT : kRelT);
-    postStep(dt, time, mediaDt, true);
+    const out = computeAudioFrame(timeSec, analyserData, {
+      state: audioEngineStateRef.current,
+      dt,
+      sensitivity: st.sensitivity,
+      radialCount: st.bars,
+      out: audioOutRef.current,
+    });
+    syncLevelsFromOutput(out);
+    postStep(dt, timeSec, dt, analyserData !== null, targetCanvas);
   };
 
-  const stepDemo = (dt: number, time: number) => {
-    const beat = Math.pow(Math.max(0, Math.sin(time * Math.PI * 2 * 0.95)), 3);
-    const tb = 0.25 + beat * 0.65;
-    const tsub = 0.2 + beat * 0.72;
-    const tm = 0.32 + 0.22 * Math.sin(time * 2.1 + 1.3) + beat * 0.15;
-    const tt = 0.28 + 0.2 * Math.sin(time * 3.7) + beat * 0.1;
-    beatPulseRef.current = beat;
-    ringFastRef.current = lerp(ringFastRef.current, clamp(tsub * 0.65 + tb * 0.5, 0, 1), 0.5);
-    beatSlowRef.current = ringFastRef.current;
-    levelsRef.current.bass = tb;
-    levelsRef.current.sub = tsub;
-    levelsRef.current.subBass = clamp(tsub * 1.1, 0, 1);
-    levelsRef.current.mid = tm;
-    levelsRef.current.midHigh = clamp(tm * 0.9 + tt * 0.3, 0, 1);
-    levelsRef.current.treble = tt;
-    levelsRef.current.level = tb * 0.55 + tm * 0.3 + tt * 0.15;
-    levelsRef.current.beat = beat;
-    levelsRef.current.ringDrive = clamp(tsub * 0.65 + tb * 0.5, 0, 1);
-    levelsRef.current.transient = clamp(tsub * 0.8 + tb * 0.5, 0, 1);
-    postStep(dt, time, dt, false);
-  };
-
-  const drawFrame = (time: number) => {
+  const drawFrameTo = (canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, time: number) => {
     const st = stateRef.current;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return;
-
     const W = canvas.width;
     const H = canvas.height;
     const vertical = st.mode === 'vertical';
@@ -1806,16 +2214,20 @@ export function useVisualizer(): VisualizerControls {
     const cy = vertical ? H * 0.36 : H / 2;
     const baseR = Math.min(W, H) * (vertical ? 0.17 : 0.21) * st.centerSize;
 
-    const impact = st.pulse;
-    const beatLvl = clamp(levelsRef.current.beat || 0, 0, 1);
-    const punchAge = time - beatCutStartRef.current;
-    const punch = punchAge >= 0 && punchAge < 0.18 ? 1 - punchAge / 0.18 : 0;
-    const shakeAmp = Math.min(W, H) * 0.0022 * beatLvl * (0.25 + impact * 0.75);
-    const shX = shakeAmp * Math.sin(time * 39.7) + shakeAmp * 0.6 * Math.sin(time * 61.3);
-    const shY = shakeAmp * Math.cos(time * 34.1) + shakeAmp * 0.6 * Math.sin(time * 53.7);
-    const camRot = beatLvl * 0.004 * Math.sin(time * 27.1) * (0.3 + impact * 0.7);
+    const impact = clamp(st.pulse, 0, 2.5);
+    const out = audioOutRef.current;
+    const beatLvl = clamp(out.beat || 0, 0, 1);
+    const kick = beatKickRef.current;
 
-    ctx.fillStyle = '#050508';
+    // Vibração de câmara brutal sincronizada aos kicks/transients
+    const shakeAmp = Math.min(W, H) * 0.0085 * clamp(kick * 0.72 + beatLvl * 0.38, 0, 1.2) * (0.25 + impact * 0.75);
+    const shX = shakeAmp * Math.sin(time * 43.7) + shakeAmp * 0.55 * Math.sin(time * 67.3);
+    const shY = shakeAmp * Math.cos(time * 38.1) + shakeAmp * 0.55 * Math.sin(time * 59.7);
+    const camRot = camTiltRef.current;
+    const px = parXRef.current;
+    const py = parYRef.current;
+
+    ctx.fillStyle = '#020308';
     ctx.fillRect(0, 0, W, H);
     ctx.save();
     ctx.translate(cx + shX, cy + shY);
@@ -1823,32 +2235,44 @@ export function useVisualizer(): VisualizerControls {
     ctx.scale(camZoomRef.current, camZoomRef.current);
     ctx.translate(-cx, -cy);
 
+    // 1) Fundo distante (paralaxe suave) + iluminação dinâmica + radial zoom-blur
     ctx.save();
-    ctx.translate(parXRef.current * 0.3, parYRef.current * 0.3);
-    drawBackground(ctx, time);
+    ctx.translate(px * 0.26, py * 0.26);
+    drawBackground(ctx, W, H, time, cx, cy, baseR);
     ctx.restore();
 
+    // 2) Geometria ambiente e anéis expansivos em profundidade intermediária
     ctx.save();
-    ctx.translate(parXRef.current * 0.6, parYRef.current * 0.6);
-    drawAmbientGeometry(ctx, cx, cy, time);
+    ctx.translate(px * 0.52, py * 0.52);
+    drawAmbientGeometry(ctx, cx, cy, W, H, time);
     ctx.restore();
 
-    drawParticleField(ctx, time);
-    drawPermanentRings(ctx, cx, cy, baseR, time);
-    if (st.mode === 'circular') drawCircular(ctx, cx, cy, baseR, time);
-    else if (st.mode === 'triangular') drawTriangular(ctx, cx, cy, baseR, time);
-    else drawVertical(ctx, time);
+    // 3) Campo de partículas atmosféricas atrás do anel principal
+    drawParticleField(ctx, W, H, time);
+
+    ctx.save();
+    ctx.translate(px * 0.85, py * 0.85);
+    drawExpandingRings(ctx, cx, cy, baseR, W, H);
+    ctx.restore();
+
+    // 4) Espectro e logo central ancorados com paralaxe principal
+    ctx.save();
+    ctx.translate(px * 0.96, py * 0.96);
+    drawPermanentRings(ctx, cx, cy, baseR, W, H, time);
+    if (st.mode === 'circular') drawCircular(ctx, cx, cy, baseR, W, H, time);
+    else if (st.mode === 'triangular') drawTriangular(ctx, cx, cy, baseR, W, H, time);
+    else drawVertical(ctx, W, H, time);
 
     drawCenter(ctx, cx, cy, baseR, time, vertical);
+    ctx.restore();
 
+    // 5) Flashes de luz, bokeh desfocado e folhas luminosas em primeiro plano frente à câmara
+    drawForegroundParticles(ctx, W, H, time);
+
+    // 6) Cronómetro preservado em posição e formato
     drawTimer(ctx, W, H, time, shX, shY);
 
     ctx.restore();
-
-    if (punch > 0) {
-      ctx.fillStyle = `rgba(255,255,255,${(0.05 * punch * (0.3 + impact * 0.7)).toFixed(3)})`;
-      ctx.fillRect(0, 0, W, H);
-    }
 
     const vkey = W + 'x' + H;
     if (!vignetteRef.current || vignetteRef.current.key !== vkey) {
@@ -1859,9 +2283,9 @@ export function useVisualizer(): VisualizerControls {
       vc.height = vh;
       const vctx = vc.getContext('2d');
       if (vctx) {
-        const vg = vctx.createRadialGradient(vw / 2, vh / 2, Math.min(vw, vh) * 0.42, vw / 2, vh / 2, Math.max(vw, vh) * 0.78);
+        const vg = vctx.createRadialGradient(vw / 2, vh / 2, Math.min(vw, vh) * 0.4, vw / 2, vh / 2, Math.max(vw, vh) * 0.78);
         vg.addColorStop(0, 'rgba(0,0,0,0)');
-        vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+        vg.addColorStop(1, 'rgba(0,0,0,0.48)');
         vctx.fillStyle = vg;
         vctx.fillRect(0, 0, vw, vh);
       }
@@ -1870,25 +2294,12 @@ export function useVisualizer(): VisualizerControls {
     ctx.drawImage(vignetteRef.current.canvas, 0, 0, W, H);
   };
 
-  // Resync simulation fast without drawing intermediate frames and capping lookback at 5s
-  const resyncTo = (dec: DecodedAudio, mono: Float32Array, targetK: number) => {
-    resetSim();
-    const tEnd = targetK * SIM_H;
-    const fineStart = Math.max(0, tEnd - 0.25);
-    const coarseStart = Math.max(0, fineStart - 5.0);
-    for (let t = coarseStart; t < fineStart; t += 0.05) {
-      fillDecoded(mono, dec.sr, t, 0.05);
-      stepReal(0.05, t, 0.05);
-    }
-    const kStart = Math.ceil(fineStart / SIM_H);
-    for (let k = kStart; k <= targetK; k++) {
-      const t = k * SIM_H;
-      dtRef.current = SIM_H;
-      fillDecoded(mono, dec.sr, t, SIM_H);
-      stepReal(SIM_H, t, SIM_H);
-    }
-    drawFrame(tEnd);
-    simStepRef.current = targetK;
+  const drawFrame = (time: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    drawFrameTo(canvas, ctx, time);
   };
 
   const frameInner = (ts: number) => {
@@ -1896,90 +2307,108 @@ export function useVisualizer(): VisualizerControls {
     if (exportActiveRef.current || previewPausedRef.current) return;
     if (ts - lastDrawTsRef.current < 15.5) return;
     lastDrawTsRef.current = ts;
-    const wallDt = clamp((ts - lastTsRef.current) / 1000, 0, 0.05);
+
+    const rawDt = (ts - lastTsRef.current) / 1000;
+    const dt = Math.min(Math.max(rawDt, 0), 0.05);
     lastTsRef.current = ts;
+    dtRef.current = dt || SIM_H;
+
     const audio = audioRef.current;
     const dec = decodedRef.current;
+    const analyser = analyserRef.current;
+    const hasAudio = Boolean(audio?.src);
+    const playing = Boolean(audio && hasAudio && !audio.paused && !audio.ended);
 
-    if (dec) {
-      const mono = decMono(dec);
-      const playing = !!audio && !audio.paused && !audio.ended;
+    if (playing && analyser) {
+      // Modo ao vivo: lê do AnalyserNode (fftSize = 2048, smoothingTimeConstant = 0.55)
+      analyser.getByteFrequencyData(freqDataRef.current);
+      analyser.getByteTimeDomainData(timeDataRef.current);
       const actx = actxRef.current;
-      const lat = playing && actx ? clamp((actx.outputLatency || 0) + (actx.baseLatency || 0), 0, 0.05) : 0;
-      const mediaT = Math.max(0, (audio?.currentTime || 0) - lat);
-      const targetK = Math.max(0, Math.floor(mediaT / SIM_H + 1e-4));
-      const drift = targetK - simStepRef.current;
+      const sr = actx?.sampleRate || 48000;
+      const lat = actx ? clamp((actx.outputLatency || 0) + (actx.baseLatency || 0), 0, 0.05) : 0;
+      const mediaT = Math.max(0, (audio!.currentTime || 0) - lat);
+      activeSrRef.current = sr;
+      virtualTimeRef.current = mediaT;
 
-      if (drift < 0 || drift > 120) {
-        resyncTo(dec, mono, targetK);
-        lastPausedKeyRef.current = null;
-      } else if (playing || drift > 0) {
-        // Advance simulation steps cleanly (capped) and draw ONLY ONCE per rAF to prevent lag spirals
-        const startK = Math.max(simStepRef.current + 1, targetK - 8);
-        for (let k = startK; k <= targetK; k++) {
-          const t = k * SIM_H;
-          dtRef.current = SIM_H;
-          fillDecoded(mono, dec.sr, t, SIM_H);
-          stepReal(SIM_H, t, SIM_H);
-        }
-        drawFrame(targetK * SIM_H);
-        simStepRef.current = targetK;
-        lastPausedKeyRef.current = null;
-      } else if (simStepRef.current < 0) {
+      const ai = analyserInputRef.current;
+      ai.freqData = freqDataRef.current;
+      ai.timeData = timeDataRef.current;
+      ai.sampleRate = sr;
+      ai.fftSize = analyser.fftSize;
+
+      stepAudioAndSim(dt || SIM_H, mediaT, ai);
+      drawFrame(mediaT);
+      lastPausedKeyRef.current = null;
+    } else if (hasAudio && dec) {
+      // Áudio pausado / seek: avalia exatamente no instante audio.currentTime via PCM
+      const mediaT = Math.max(0, audio?.currentTime || 0);
+      const st = stateRef.current;
+      const key =
+        mediaT.toFixed(3) +
+        '|' +
+        (canvasRef.current?.width || 0) +
+        'x' +
+        (canvasRef.current?.height || 0) +
+        '|' +
+        (imageUrlRef.current || '') +
+        '|' +
+        JSON.stringify(st);
+      if (key !== lastPausedKeyRef.current) {
+        lastPausedKeyRef.current = key;
+        const mono = decMono(dec);
+        fillPcmAnalyserBuffers(
+          mono,
+          dec.sr,
+          mediaT,
+          SIM_H,
+          true,
+          exportRawBytesRef.current,
+          exportSmoothFloatRef.current,
+          freqDataRef.current,
+          timeDataRef.current
+        );
+        activeSrRef.current = dec.sr;
+        virtualTimeRef.current = mediaT;
+        const ai = analyserInputRef.current;
+        ai.freqData = freqDataRef.current;
+        ai.timeData = timeDataRef.current;
+        ai.sampleRate = dec.sr;
+        ai.fftSize = AUDIO_FFT_SIZE;
         dtRef.current = SIM_H;
-        fillDecoded(mono, dec.sr, 0, SIM_H);
-        stepReal(SIM_H, 0, SIM_H);
-        drawFrame(0);
-        simStepRef.current = 0;
-      } else {
-        const key =
-          simStepRef.current +
-          '|' +
-          (canvasRef.current?.width || 0) +
-          'x' +
-          (canvasRef.current?.height || 0) +
-          '|' +
-          (imageUrlRef.current || '') +
-          '|' +
-          JSON.stringify(stateRef.current);
-        if (key !== lastPausedKeyRef.current) {
-          lastPausedKeyRef.current = key;
-          dtRef.current = SIM_H;
-          drawFrame(simStepRef.current * SIM_H);
-        }
+        stepAudioAndSim(SIM_H, mediaT, ai);
+        drawFrame(mediaT);
       }
-    } else if (analyserRef.current && audio?.src && !audio.paused && !audio.ended) {
-      dtRef.current = wallDt;
-      analyserRef.current.getByteFrequencyData(freqDataRef.current!);
-      analyserRef.current.getByteTimeDomainData(timeDataRef.current!);
-      activeSrRef.current = actxRef.current?.sampleRate || 0;
-      virtualTimeRef.current = audio.currentTime || 0;
-      rawValidRef.current = false;
-      stepReal(wallDt, ts / 1000, wallDt);
-      drawFrame(ts / 1000);
     } else {
-      dtRef.current = wallDt;
-      stepDemo(wallDt, ts / 1000);
-      drawFrame(ts / 1000);
+      // Modo demonstração sem áudio carregado
+      const tDemo = ts / 1000;
+      stepAudioAndSim(dt || SIM_H, tDemo, null);
+      drawFrame(tDemo);
+      lastPausedKeyRef.current = null;
     }
 
-    // Notify FrequencySection directly at 5Hz without triggering parent React re-renders
     if (ts - lastLevelsTRef.current > 200) {
       lastLevelsTRef.current = ts;
       if (levelListenersRef.current.size > 0) {
-        const snap = { ...levelsRef.current };
-        levelListenersRef.current.forEach((cb) => cb(snap));
+        const snap = levelsSnapRef.current;
+        snap.bass = levelsRef.current.bass;
+        snap.mid = levelsRef.current.mid;
+        snap.treble = levelsRef.current.treble;
+        snap.level = levelsRef.current.level;
+        snap.beat = levelsRef.current.beat;
+        snap.ringDrive = levelsRef.current.ringDrive;
+        levelListenersRef.current.forEach((cb) => cb({ ...snap }));
       }
     }
   };
 
   const frame = useCallback((ts: number) => frameInner(ts), []);
 
-  // Ensure preview canvas runs at lightweight 540x960 and start animation loop
   useEffect(() => {
     if (canvasRef.current) {
-      canvasRef.current.width = PREVIEW_W;
-      canvasRef.current.height = PREVIEW_H;
+      // DPR contido na prévia para evitar sobrecarga de GPU
+      const dpr = Math.min(window.devicePixelRatio || 1, 1);
+      canvasRef.current.width = Math.round(PREVIEW_W * dpr);
+      canvasRef.current.height = Math.round(PREVIEW_H * dpr);
     }
     try {
       document.fonts?.load('800 48px Orbitron');
@@ -1993,7 +2422,6 @@ export function useVisualizer(): VisualizerControls {
     };
   }, [frame]);
 
-  // Audio element setup
   useEffect(() => {
     if (!audioRef.current) {
       const el = new Audio();
@@ -2039,6 +2467,7 @@ export function useVisualizer(): VisualizerControls {
     if (!el) return;
     el.pause();
     el.currentTime = 0;
+    lastPausedKeyRef.current = null;
     timeListenersRef.current.forEach((cb) => cb(0));
   }, []);
 
@@ -2060,21 +2489,19 @@ export function useVisualizer(): VisualizerControls {
       el.load();
     }
 
-    // Decode audio in background without blocking UI or generating huge WAV blobs unless needed
     const decodeTask = (async (): Promise<DecodedAudio | null> => {
       try {
         const ab = await file.arrayBuffer();
         if (audioFileRef.current !== file) return null;
-        const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(ab);
+        const offCtx = new OfflineAudioContext(2, 1, 48000);
+        const buf = await offCtx.decodeAudioData(ab);
         if (audioFileRef.current !== file) return null;
         const chans: Float32Array[] = [];
         const ch = Math.min(2, buf.numberOfChannels);
         for (let c = 0; c < ch; c++) chans.push(buf.getChannelData(c));
         const dec: DecodedAudio = { chans, sr: buf.sampleRate, mono: null };
         decodedRef.current = dec;
-        smInitRef.current = false;
 
-        // Only extract WAV fallback for video containers that the browser <audio> element failed to play
         if (
           isVideoFile(file) &&
           el &&
@@ -2101,7 +2528,6 @@ export function useVisualizer(): VisualizerControls {
     ensureGraph();
     await actxRef.current?.resume().catch(() => {});
 
-    // Wait briefly for metadata so duration updates cleanly without blocking upload
     await new Promise<void>((resolve) => {
       if (!el) {
         resolve();
@@ -2184,7 +2610,11 @@ export function useVisualizer(): VisualizerControls {
   const setVolume = useCallback((v: number) => {
     const clamped = clamp(v, 0, 1);
     volumeRef.current = clamped;
-    if (audioRef.current) audioRef.current.volume = clamped;
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = clamped;
+    } else if (audioRef.current) {
+      audioRef.current.volume = clamped;
+    }
   }, []);
 
   const setPreviewPaused = useCallback((paused: boolean) => {
@@ -2227,7 +2657,11 @@ export function useVisualizer(): VisualizerControls {
     }
     encodersRef.current = { v: null, a: null };
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      recorderRef.current.stop();
+      try {
+        recorderRef.current.stop();
+      } catch {
+        /* noop */
+      }
     }
     setExportState((s) => (s.active ? { ...s, phase: 'A cancelar…' } : s));
   }, []);
@@ -2267,7 +2701,7 @@ export function useVisualizer(): VisualizerControls {
       const setProgress = (phase: string, progress: number) => {
         const nowMs = performance.now();
         const p = clamp(progress, 0, 1);
-        if (p < 1 && nowMs - lastProgAt < 150) return;
+        if (p < 1 && nowMs - lastProgAt < 120) return;
         lastProgAt = nowMs;
         const elapsed = (nowMs - wallStart) / 1000;
         const etaSec = p > 0.02 ? (elapsed * (1 - p)) / p : 0;
@@ -2283,20 +2717,20 @@ export function useVisualizer(): VisualizerControls {
         ]);
       };
 
-      const canvas = canvasRef.current!;
+      const previewCanvas = canvasRef.current!;
       const restoreCanvas = () => {
-        if (canvas.width !== PREVIEW_W || canvas.height !== PREVIEW_H) {
-          canvas.width = PREVIEW_W;
-          canvas.height = PREVIEW_H;
-          bgCanvasKeyRef.current = '';
-          renderBackgroundCanvas();
+        if (previewCanvas.width !== PREVIEW_W || previewCanvas.height !== PREVIEW_H) {
+          previewCanvas.width = PREVIEW_W;
+          previewCanvas.height = PREVIEW_H;
         }
+        bgCanvasKeyRef.current = '';
+        renderBackgroundCanvas(PREVIEW_W, PREVIEW_H);
         smokeCanvasRef.current = null;
         bgGradRef.current = null;
         vignetteRef.current = null;
+        lastPausedKeyRef.current = null;
       };
 
-      // Reuse already-decoded buffer (or await in-flight background decode)
       let dec = decodedRef.current;
       if (!dec && decodePromiseRef.current) {
         setExportState({ active: true, phase: 'A decodificar áudio…', progress: 0, etaSec: 0, error: null });
@@ -2408,7 +2842,7 @@ export function useVisualizer(): VisualizerControls {
           }
         }
 
-        // 1) Encode audio cleanly BEFORE video rendering so encoders don't fight on the main thread
+        // 1) Codificar áudio AAC antes do vídeo com buffer pré-alocado (zero alocações no loop)
         setProgress('A codificar áudio…', 0.02);
         await yieldPaint();
 
@@ -2434,6 +2868,7 @@ export function useVisualizer(): VisualizerControls {
             node.connect(offCtx.destination);
             node.start(0);
             const rendered = await offCtx.startRendering();
+            node.disconnect();
             encChans = [];
             for (let c = 0; c < chCount; c++) encChans.push(rendered.getChannelData(c));
             encLen = rendered.length;
@@ -2474,58 +2909,74 @@ export function useVisualizer(): VisualizerControls {
               aEncError = true;
             },
           });
-          aEnc.configure({
-            codec: 'mp4a.40.2',
-            sampleRate: chosenAudioSr,
-            numberOfChannels: chCount,
-            bitrate: chosenAudioBitrate,
-          });
           encodersRef.current.a = aEnc;
-          let sliceAt = performance.now();
-          for (let pos = 0; pos < encLen; pos += 1024) {
-            if (cancelExportRef.current || aEncError) break;
-            const frames = Math.min(1024, encLen - pos);
-            const data = new Float32Array(frames * chCount);
-            for (let c = 0; c < chCount; c++) {
-              data.set(encChans[c].subarray(pos, pos + frames), c * frames);
-            }
-            const ad = new (window as any).AudioData({
-              format: 'f32-planar',
+
+          try {
+            aEnc.configure({
+              codec: 'mp4a.40.2',
               sampleRate: chosenAudioSr,
-              numberOfFrames: frames,
               numberOfChannels: chCount,
-              timestamp: Math.round((pos / chosenAudioSr) * 1e6),
-              data: data.buffer,
+              bitrate: chosenAudioBitrate,
             });
-            aEnc.encode(ad);
-            ad.close();
-            if (performance.now() - sliceAt > 12) {
-              sliceAt = performance.now();
-              await yieldFast();
+            const audioChunkBuf = new Float32Array(1024 * chCount);
+            let sliceAt = performance.now();
+            for (let pos = 0; pos < encLen; pos += 1024) {
+              if (cancelExportRef.current || aEncError) break;
+              const frames = Math.min(1024, encLen - pos);
+              const view = frames === 1024 ? audioChunkBuf : audioChunkBuf.subarray(0, frames * chCount);
+              for (let c = 0; c < chCount; c++) {
+                view.set(encChans[c].subarray(pos, pos + frames), c * frames);
+              }
+              const ad = new (window as any).AudioData({
+                format: 'f32-planar',
+                sampleRate: chosenAudioSr,
+                numberOfFrames: frames,
+                numberOfChannels: chCount,
+                timestamp: Math.round((pos / chosenAudioSr) * 1e6),
+                data: view,
+              });
+              aEnc.encode(ad);
+              ad.close();
+              if (performance.now() - sliceAt > 12) {
+                sliceAt = performance.now();
+                await yieldFast();
+              }
             }
-          }
-          await flushGuard(aEnc, 30000);
-          aEnc.close();
-          encodersRef.current.a = null;
-          if (!cancelExportRef.current && (aEncError || audioSamplesCount === 0)) {
-            throw new Error('Falha ao codificar áudio AAC');
+            if (!cancelExportRef.current) {
+              await flushGuard(aEnc, 30000);
+            }
+            if (!cancelExportRef.current && (aEncError || audioSamplesCount === 0)) {
+              throw new Error('Falha ao codificar áudio AAC');
+            }
+          } finally {
+            try {
+              aEnc.close();
+            } catch {
+              /* noop */
+            }
+            encodersRef.current.a = null;
           }
         };
 
         await encodeAudio();
         if (cancelExportRef.current) throw new Error('cancelled');
 
-        // 2) Configure VideoEncoder and resize canvas to target resolution
-        canvas.width = w;
-        canvas.height = h;
+        // 2) Renderizar num canvas offscreen dedicado com DPR=1 (sem reflushing DOM nem cópias extras)
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = w;
+        exportCanvas.height = h;
+        const exportCtx = exportCanvas.getContext('2d', { alpha: false });
+        if (!exportCtx) throw new Error('Canvas 2D indisponível');
+
         bgCanvasKeyRef.current = '';
-        renderBackgroundCanvas();
+        renderBackgroundCanvas(w, h);
         smokeCanvasRef.current = null;
         bgGradRef.current = null;
         vignetteRef.current = null;
 
         let gotDesc = false;
         let encError = false;
+        let dequeueResolve: (() => void) | null = null;
         const vEnc: any = new (window as any).VideoEncoder({
           output: (chunk: any, meta: any) => {
             const raw = new Uint8Array(chunk.byteLength);
@@ -2551,72 +3002,146 @@ export function useVisualizer(): VisualizerControls {
           },
           error: () => {
             encError = true;
+            if (dequeueResolve) {
+              const r = dequeueResolve;
+              dequeueResolve = null;
+              r();
+            }
           },
         });
-        try {
-          vEnc.configure(chosenCfg);
-        } catch {
-          vEnc.configure({
-            codec: chosen,
-            width: w,
-            height: h,
-            bitrate: videoBitrateFor(w, h, fps),
-            framerate: fps,
-          });
-        }
-
+        vEnc.ondequeue = () => {
+          if (vEnc.encodeQueueSize < 3 && dequeueResolve) {
+            const r = dequeueResolve;
+            dequeueResolve = null;
+            r();
+          }
+        };
         encodersRef.current.v = vEnc;
-        resetSim();
-        audioRef.current?.pause();
 
-        const mono = decMono(decAudio);
-        const stepsPerOut = Math.max(1, Math.round(60 / fps));
-        const totalSteps = Math.max(1, Math.ceil((endSec - startSec) * 60));
-        const progStep = Math.max(1, Math.floor(totalSteps / 100));
-        let outIdx = 0;
+        const waitEncoderSlot = (): Promise<void> => {
+          if (vEnc.encodeQueueSize < 4 || encError || cancelExportRef.current) {
+            return Promise.resolve();
+          }
+          return new Promise<void>((resolve) => {
+            dequeueResolve = resolve;
+            requestAnimationFrame(() => {
+              if (dequeueResolve === resolve && (vEnc.encodeQueueSize < 4 || encError || cancelExportRef.current)) {
+                dequeueResolve = null;
+                resolve();
+              }
+            });
+          });
+        };
 
-        for (let k = 0; k < totalSteps; k++) {
+        try {
+          try {
+            vEnc.configure(chosenCfg);
+          } catch {
+            vEnc.configure({
+              codec: chosen,
+              width: w,
+              height: h,
+              bitrate: videoBitrateFor(w, h, fps),
+              framerate: fps,
+            });
+          }
+
+          resetSim();
+          audioRef.current?.pause();
+
+          const mono = decMono(decAudio);
+          const frameDt = 1 / fps;
+          const totalFrames = Math.max(1, Math.ceil((endSec - startSec) * fps));
+          const frameDurUs = Math.round(1e6 / fps);
+          const progStep = Math.max(1, Math.floor(totalFrames / 120));
+
+          const rawBytes = exportRawBytesRef.current;
+          const smoothFloat = exportSmoothFloatRef.current;
+          const smoothBytes = exportSmoothBytesRef.current;
+          const timeBytes = exportTimeBytesRef.current;
+          const ai = analyserInputRef.current;
+          ai.freqData = smoothBytes;
+          ai.timeData = timeBytes;
+          ai.sampleRate = decAudio.sr;
+          ai.fftSize = AUDIO_FFT_SIZE;
+          activeSrRef.current = decAudio.sr;
+
+          let sliceStart = performance.now();
+          for (let frameIndex = 0; frameIndex < totalFrames; frameIndex++) {
+            if (cancelExportRef.current || encError) break;
+
+            if (vEnc.encodeQueueSize >= 4) {
+              await waitEncoderSlot();
+              sliceStart = performance.now();
+              if (cancelExportRef.current || encError) break;
+            }
+
+            // Tempo exato determinístico: frameIndex / fps
+            const timeSec = startSec + frameIndex / fps;
+            virtualTimeRef.current = timeSec;
+            dtRef.current = frameDt;
+
+            fillPcmAnalyserBuffers(
+              mono,
+              decAudio.sr,
+              timeSec,
+              frameDt,
+              frameIndex === 0,
+              rawBytes,
+              smoothFloat,
+              smoothBytes,
+              timeBytes
+            );
+
+            stepAudioAndSim(frameDt, timeSec, ai, exportCanvas);
+            drawFrameTo(exportCanvas, exportCtx, timeSec);
+
+            const vf = new (window as any).VideoFrame(exportCanvas, {
+              timestamp: Math.round((frameIndex * 1e6) / fps),
+              duration: frameDurUs,
+            });
+            vEnc.encode(vf, { keyFrame: frameIndex % (fps * 2) === 0 });
+            vf.close();
+
+            if (frameIndex % progStep === 0 || frameIndex === totalFrames - 1) {
+              setProgress('A exportar…', 0.05 + 0.9 * ((frameIndex + 1) / totalFrames));
+            }
+
+            // Cede brevemente ao browser (~12ms por fatia) via rAF para manter UI/monitor fluidos
+            if (performance.now() - sliceStart >= 12) {
+              await yieldRaf();
+              sliceStart = performance.now();
+            }
+          }
+
+          if (cancelExportRef.current) throw new Error('cancelled');
+          if (encError) throw new Error('codificador de vídeo falhou');
+
+          setProgress('A finalizar…', 0.96);
+          await yieldPaint();
+          await flushGuard(vEnc, 60000);
           if (cancelExportRef.current) throw new Error('cancelled');
 
-          const t = startSec + k * SIM_H;
-          dtRef.current = SIM_H;
-          fillDecoded(mono, decAudio.sr, t, SIM_H);
-          stepReal(SIM_H, t, SIM_H);
-
-          // CRITICAL: Only render Canvas2D on actual output frames (2x faster at 30fps!)
-          if (k % stepsPerOut === 0) {
-            drawFrame(t);
-            const vf = new (window as any).VideoFrame(canvas, {
-              timestamp: Math.round((outIdx * 1e6) / fps),
-              duration: Math.round(1e6 / fps),
-            });
-            vEnc.encode(vf, { keyFrame: outIdx % (fps * 2) === 0 });
-            vf.close();
-            outIdx++;
+          const blob = mux.finish();
+          if (blob.size < 1024) throw new Error('ficheiro vazio');
+          downloadBlob(blob, `audeo-x-${Date.now()}.mp4`);
+          setProgress('Concluído', 1);
+          return blob;
+        } finally {
+          vEnc.ondequeue = null;
+          try {
+            vEnc.close();
+          } catch {
+            /* noop */
           }
-
-          if (k % progStep === 0) {
-            setProgress('A exportar…', 0.05 + 0.9 * (k / totalSteps));
-          }
+          encodersRef.current.v = null;
+          exportCanvas.width = 0;
+          exportCanvas.height = 0;
         }
-
-        setProgress('A finalizar…', 0.96);
-        await yieldPaint();
-        if (encError) throw new Error('codificador de vídeo falhou');
-        await flushGuard(vEnc, 60000);
-        vEnc.close();
-        encodersRef.current.v = null;
-        if (cancelExportRef.current) throw new Error('cancelled');
-
-        const blob = mux.finish();
-        if (blob.size < 1024) throw new Error('ficheiro vazio');
-        downloadBlob(blob, `audeo-x-${Date.now()}.mp4`);
-        setProgress('Concluído', 1);
-        return blob;
       };
 
       const runRealtime = async (): Promise<Blob> => {
-        if (!('MediaRecorder' in window) || typeof (canvas as any).captureStream !== 'function') {
+        if (!('MediaRecorder' in window) || typeof (previewCanvas as any).captureStream !== 'function') {
           throw new Error('WebCodecs nem MediaRecorder disponíveis neste navegador.');
         }
         ensureGraph();
@@ -2628,15 +3153,15 @@ export function useVisualizer(): VisualizerControls {
             /* noop */
           }
         }
-        canvas.width = w;
-        canvas.height = h;
+
+        // Captura na resolução configurada com DPR = 1
+        previewCanvas.width = w;
+        previewCanvas.height = h;
         bgCanvasKeyRef.current = '';
-        renderBackgroundCanvas();
+        renderBackgroundCanvas(w, h);
         smokeCanvasRef.current = null;
         bgGradRef.current = null;
         vignetteRef.current = null;
-        exportActiveRef.current = false;
-        if (!animationRef.current) animationRef.current = requestAnimationFrame(frame);
         resetSim();
 
         const audio = audioRef.current!;
@@ -2644,30 +3169,48 @@ export function useVisualizer(): VisualizerControls {
         audio.loop = false;
         audio.pause();
         audio.currentTime = startSec;
-        await sleep(80);
 
+        const mono = decMono(decAudio);
+        fillPcmAnalyserBuffers(
+          mono,
+          sr,
+          startSec,
+          SIM_H,
+          true,
+          exportRawBytesRef.current,
+          exportSmoothFloatRef.current,
+          freqDataRef.current,
+          timeDataRef.current
+        );
+        const ai = analyserInputRef.current;
+        ai.freqData = freqDataRef.current;
+        ai.timeData = timeDataRef.current;
+        ai.sampleRate = sr;
+        ai.fftSize = AUDIO_FFT_SIZE;
+        activeSrRef.current = sr;
+        virtualTimeRef.current = startSec;
         dtRef.current = SIM_H;
-        fillDecoded(decMono(decAudio), sr, startSec, SIM_H);
-        stepReal(SIM_H, startSec, SIM_H);
+        stepAudioAndSim(SIM_H, startSec, ai, previewCanvas);
         drawFrame(startSec);
-        simStepRef.current = Math.floor(startSec / SIM_H + 1e-4);
 
-        const canvasStream = (canvas as any).captureStream(fps);
-        const tracks = [...canvasStream.getVideoTracks()];
+        const canvasStream: MediaStream = (previewCanvas as any).captureStream(fps);
+        const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
         let bufSrc: AudioBufferSourceNode | null = null;
+        let tempAudioDest: MediaStreamAudioDestinationNode | null = null;
         const spanSec = Math.max(0.1, endSec - startSec);
         const sliceFrames = Math.max(0, endSample - startSample);
+
         if (actx && chCount > 0 && sliceFrames > 0) {
           try {
             const buf = actx.createBuffer(chCount, sliceFrames, sr);
             for (let c = 0; c < chCount; c++) {
               buf.copyToChannel(decAudio.chans[c].slice(startSample, endSample), c);
             }
-            const dest = actx.createMediaStreamDestination();
+            tempAudioDest = actx.createMediaStreamDestination();
             bufSrc = actx.createBufferSource();
             bufSrc.buffer = buf;
-            bufSrc.connect(dest);
-            const aTracks = dest.stream.getAudioTracks();
+            bufSrc.connect(tempAudioDest);
+            const aTracks = tempAudioDest.stream.getAudioTracks();
             if (aTracks.length > 0) {
               tracks.push(...aTracks);
             } else if (actx.state === 'running' && streamDestRef.current && audio.src) {
@@ -2709,10 +3252,36 @@ export function useVisualizer(): VisualizerControls {
           rec.onstop = () => resolve();
         });
 
+        let captureRafId = 0;
+        let lastCapTs = performance.now();
+        const captureLoop = (ts: number) => {
+          captureRafId = requestAnimationFrame(captureLoop);
+          const dt = Math.min(Math.max((ts - lastCapTs) / 1000, 0), 0.05);
+          lastCapTs = ts;
+          dtRef.current = dt || SIM_H;
+          const analyser = analyserRef.current;
+          if (analyser && !audio.paused && !audio.ended) {
+            analyser.getByteFrequencyData(freqDataRef.current);
+            analyser.getByteTimeDomainData(timeDataRef.current);
+            const curSr = actx?.sampleRate || sr;
+            const mediaT = Math.max(startSec, audio.currentTime || startSec);
+            activeSrRef.current = curSr;
+            virtualTimeRef.current = mediaT;
+            ai.freqData = freqDataRef.current;
+            ai.timeData = timeDataRef.current;
+            ai.sampleRate = curSr;
+            ai.fftSize = analyser.fftSize;
+            stepAudioAndSim(dt || SIM_H, mediaT, ai, previewCanvas);
+            drawFrame(mediaT);
+          }
+        };
+
         setProgress('A gravar em tempo real…', 0.02);
         rec.start(250);
+        let iv = 0;
         try {
-          await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+          captureRafId = requestAnimationFrame(captureLoop);
+          await yieldRaf();
           if (bufSrc && actx) {
             try {
               bufSrc.start(actx.currentTime + 0.05, 0, spanSec + 0.15);
@@ -2721,25 +3290,38 @@ export function useVisualizer(): VisualizerControls {
             }
           }
           await audio.play();
-          await sleep(180);
+          await sleep(160);
           if (audio.paused && !audio.ended) await audio.play().catch(() => {});
           if (audio.paused && !audio.ended && !cancelExportRef.current) {
             throw new Error('Não foi possível tocar o áudio para gravar — toca em Exportar outra vez.');
           }
           await new Promise<void>((resolve) => {
-            const iv = setInterval(() => {
+            iv = window.setInterval(() => {
               const ct = audio.currentTime;
               if (audio.paused && !audio.ended && !cancelExportRef.current) audio.play().catch(() => {});
               setProgress('A gravar em tempo real…', 0.03 + 0.93 * clamp((ct - startSec) / spanSec, 0, 1));
               if (cancelExportRef.current || audio.ended || ct >= endSec - 0.04) {
-                clearInterval(iv);
+                window.clearInterval(iv);
+                iv = 0;
                 resolve();
               }
             }, 120);
           });
         } finally {
+          if (iv) window.clearInterval(iv);
+          if (captureRafId) cancelAnimationFrame(captureRafId);
           try {
             bufSrc?.stop();
+          } catch {
+            /* noop */
+          }
+          try {
+            bufSrc?.disconnect();
+          } catch {
+            /* noop */
+          }
+          try {
+            tempAudioDest?.disconnect();
           } catch {
             /* noop */
           }
@@ -2756,8 +3338,15 @@ export function useVisualizer(): VisualizerControls {
               /* noop */
             }
           }
+          canvasStream.getTracks().forEach((t) => t.stop());
+          tempAudioDest?.stream.getTracks().forEach((t) => t.stop());
         }
+
         await stopped;
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        recorderRef.current = null;
+
         if (cancelExportRef.current) throw new Error('cancelled');
         const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
         const ext = type.includes('mp4') ? 'mp4' : 'webm';
@@ -2797,17 +3386,11 @@ export function useVisualizer(): VisualizerControls {
               /* noop */
             }
             encodersRef.current = { v: null, a: null };
-            exportActiveRef.current = false;
             exportedBlob = await runRealtime();
           }
         } else {
           exportedBlob = await runRealtime();
         }
-
-        exportActiveRef.current = false;
-        rngRef.current = Math.random;
-        restoreCanvas();
-        if (!animationRef.current) animationRef.current = requestAnimationFrame(frame);
 
         if (cancelExportRef.current) {
           return fail('Exportação cancelada.');
@@ -2817,9 +3400,14 @@ export function useVisualizer(): VisualizerControls {
         return exportedBlob;
       } catch (e) {
         const cancelled = cancelExportRef.current || (e instanceof Error && e.message === 'cancelled');
+        if (cancelled) {
+          return fail('Exportação cancelada.');
+        }
+        console.warn('[export] erro:', e);
+        return fail('A exportação falhou neste navegador (sem WebCodecs nem gravador).');
+      } finally {
         exportActiveRef.current = false;
         rngRef.current = Math.random;
-        restoreCanvas();
         try {
           encodersRef.current.v?.close();
         } catch {
@@ -2831,25 +3419,47 @@ export function useVisualizer(): VisualizerControls {
           /* noop */
         }
         encodersRef.current = { v: null, a: null };
+        restoreCanvas();
         if (!animationRef.current) animationRef.current = requestAnimationFrame(frame);
-        if (cancelled) {
-          return fail('Exportação cancelada.');
-        }
-        console.warn('[export] erro:', e);
-        return fail('A exportação falhou neste navegador (sem WebCodecs nem gravador).');
       }
     },
     [ensureGraph, frame, renderBackgroundCanvas]
   );
 
-  // Cleanup on unmount
+  // Libertação completa de áudio, streams, URLs e animação ao desmontar
   useEffect(() => {
     return () => {
+      cancelExportRef.current = true;
+      if (animationRef.current) cancelAnimationFrame(animationRef.current);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+      }
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
       if (wavUrlRef.current) URL.revokeObjectURL(wavUrlRef.current);
       if (imageUrlRef.current) URL.revokeObjectURL(imageUrlRef.current);
+      try {
+        sourceNodeRef.current?.disconnect();
+      } catch {
+        /* noop */
+      }
+      try {
+        analyserRef.current?.disconnect();
+      } catch {
+        /* noop */
+      }
+      try {
+        gainNodeRef.current?.disconnect();
+      } catch {
+        /* noop */
+      }
+      try {
+        streamDestRef.current?.disconnect();
+      } catch {
+        /* noop */
+      }
+      streamDestRef.current?.stream.getTracks().forEach((t) => t.stop());
       actxRef.current?.close().catch(() => {});
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
     };
   }, []);
 

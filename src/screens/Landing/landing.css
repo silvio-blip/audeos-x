@@ -1504,206 +1504,145 @@
   }
 }
 
-/* Intro overlay: multi-phase preloader */
+/* Intro cinematográfica 3D parallax + áudio procedural */
 .lp-intro {
   position: fixed;
   inset: 0;
   z-index: 300;
-  pointer-events: none;
-  background: linear-gradient(135deg, #f8fafc 0%, #eef3f9 50%, #e0f2fe 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.lp-intro__bg {
-  position: absolute;
-  inset: -20%;
-  background: var(--lp-glass-blue);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-radius: var(--lp-radius);
-  box-shadow: var(--lp-shadow);
-  clip-path: circle(0% at 50% 50%);
-  transition: clip-path 600ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: clip-path;
-  opacity: 0;
-}
-
-.lp-intro__bg--visible {
-  opacity: 1;
-}
-
-/* Minimal center content - no card/panel */
-.lp-intro__center {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 20px;
-  transition: opacity 400ms ease;
-}
-
-.lp-intro__line-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  width: 100%;
-  max-width: 320px;
-}
-
-.lp-intro__line {
-  height: 3px;
-  width: 0%;
-  background: linear-gradient(90deg, #2563eb, #0ea5e9);
-  border-radius: 999px;
-  box-shadow: 0 0 16px rgba(37, 99, 235, 0.6), 0 0 32px rgba(14, 165, 233, 0.4);
-  transition: width 800ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: width;
-}
-
-.lp-intro__status {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  text-align: center;
-}
-
-.lp-intro__brand {
-  font-size: clamp(22px, 5vw, 32px);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--lp-ink);
-}
-
-.lp-intro__brand span {
-  background: linear-gradient(135deg, #2563eb, #0ea5e9);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.lp-intro__bar {
-  width: 100%;
-  height: 3px;
-  background: rgba(15, 23, 42, 0.08);
-  border-radius: 999px;
   overflow: hidden;
-}
-
-.lp-intro__bar-fill {
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #2563eb, #0ea5e9);
-  border-radius: 999px;
-  transition: width 500ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: width;
-}
-
-.lp-intro__progress-wrap {
-  position: relative;
-  width: 140px;
-  height: 140px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: opacity 400ms ease;
-}
-
-.lp-intro__ring {
-  width: 100%;
-  height: 100%;
-}
-
-.lp-intro__ring-track {
-  stroke: rgba(37, 99, 235, 0.12);
-}
-
-.lp-intro__ring-fill {
-  stroke: url(#lp-intro-gradient);
-}
-
-.lp-intro__pct {
-  position: absolute;
-  font-size: 34px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--lp-ink);
-  line-height: 1;
-}
-
-.lp-intro__skip {
-  position: absolute;
-  bottom: 32px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 1px solid rgba(37, 99, 235, 0.2);
-  background: rgba(255, 255, 255, 0.8);
-  backdrop-filter: blur(8px);
-  color: var(--lp-muted);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  background: #02040a;
   pointer-events: auto;
-  opacity: 0.7;
-  transition: opacity 150ms ease, background 150ms ease, color 150ms ease;
   will-change: opacity;
 }
 
-.lp-intro__skip:hover,
-.lp-intro__skip:focus {
-  opacity: 1;
-  background: #ffffff;
-  color: #2563eb;
-  outline: none;
-}
-
-.lp-intro__skip:focus-visible {
-  outline: 3px solid #2563eb;
-  outline-offset: 3px;
-}
-
-.lp-intro__stagger-proxy {
+.lp-intro__canvas {
   position: absolute;
   inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: block;
   pointer-events: none;
 }
 
-/* Hero stagger delays driven by CSS custom property */
-.lp-hero {
-  --stagger-index: -1;
+.lp-intro__fg-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
 }
 
-.lp-hero[data-stagger-ready="true"] .lp-topbar,
-.lp-hero[data-stagger-ready="true"] .lp-hero__title,
-.lp-hero[data-stagger-ready="true"] .lp-hero__subtitle,
-.lp-hero[data-stagger-ready="true"] .lp-hero__actions,
-.lp-hero[data-stagger-ready="true"] .lp-hero__visual {
+.lp-intro__stage {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  perspective: 1100px;
+}
+
+.lp-intro__brand-lockup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 0 24px;
+  text-align: center;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
   opacity: 0;
-  transform: translateY(24px);
-  animation: lpStaggerIn 700ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.lp-hero[data-stagger-ready="true"] .lp-topbar {
-  animation-delay: calc(var(--stagger-delay, 0) * 100ms);
+.lp-intro__brand-wrap {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  padding: 4px 12px;
 }
-.lp-hero[data-stagger-ready="true"] .lp-hero__title {
-  animation-delay: calc((var(--stagger-delay, 0) + 1) * 100ms);
+
+.lp-intro__wordmark {
+  font-family: Judson, Georgia, serif;
+  font-size: clamp(46px, 8.5vw, 96px);
+  font-weight: 400;
+  line-height: 0.96;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+  text-shadow:
+    0 0 42px rgba(249, 115, 22, 0.24),
+    0 0 32px rgba(56, 189, 248, 0.34),
+    0 12px 32px rgba(2, 3, 8, 0.85);
+  white-space: nowrap;
 }
-.lp-hero[data-stagger-ready="true"] .lp-hero__subtitle {
-  animation-delay: calc((var(--stagger-delay, 0) + 2) * 100ms);
+
+.lp-intro__wordmark span {
+  background: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 24px rgba(56, 189, 248, 0.48));
+}
+
+.lp-intro__glint {
+  position: absolute;
+  inset: -25% -30%;
+  width: 46%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.85) 48%,
+    rgba(253, 186, 116, 0.55) 70%,
+    transparent 100%
+  );
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  will-change: transform, opacity;
+}
+
+.lp-intro__tagline {
+  margin: 0;
+  font-family: Karla, system-ui, sans-serif;
+  font-size: clamp(14px, 1.5vw, 17px);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: rgba(226, 232, 240, 0.9);
+  text-shadow: 0 2px 16px rgba(2, 3, 8, 0.9);
+}
+
+/* Entrada escalonada do Hero após o portal da intro */
+.lp-hero[data-stagger-ready="false"] .lp-hero__copy h1,
+.lp-hero[data-stagger-ready="false"] .lp-hero__text,
+.lp-hero[data-stagger-ready="false"] .lp-hero__actions,
+.lp-hero[data-stagger-ready="false"] .lp-hero__note {
+  opacity: 0;
+  transform: translateY(20px);
+}
+
+.lp-hero[data-stagger-ready="true"] .lp-hero__copy h1,
+.lp-hero[data-stagger-ready="true"] .lp-hero__text,
+.lp-hero[data-stagger-ready="true"] .lp-hero__actions,
+.lp-hero[data-stagger-ready="true"] .lp-hero__note {
+  opacity: 0;
+  transform: translateY(20px);
+  animation: lpStaggerIn 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.lp-hero[data-stagger-ready="true"] .lp-hero__copy h1 {
+  animation-delay: 0ms;
+}
+.lp-hero[data-stagger-ready="true"] .lp-hero__text {
+  animation-delay: 90ms;
 }
 .lp-hero[data-stagger-ready="true"] .lp-hero__actions {
-  animation-delay: calc((var(--stagger-delay, 0) + 3) * 100ms);
+  animation-delay: 180ms;
 }
-.lp-hero[data-stagger-ready="true"] .lp-hero__visual {
-  animation-delay: calc((var(--stagger-delay, 0) + 4) * 100ms);
+.lp-hero[data-stagger-ready="true"] .lp-hero__note {
+  animation-delay: 260ms;
 }
 
 @keyframes lpStaggerIn {
@@ -1736,11 +1675,10 @@
     display: none;
   }
 
-  .lp-hero[data-stagger-ready="true"] .lp-topbar,
-  .lp-hero[data-stagger-ready="true"] .lp-hero__title,
-  .lp-hero[data-stagger-ready="true"] .lp-hero__subtitle,
-  .lp-hero[data-stagger-ready="true"] .lp-hero__actions,
-  .lp-hero[data-stagger-ready="true"] .lp-hero__visual {
+  .lp-hero[data-stagger-ready] .lp-hero__copy h1,
+  .lp-hero[data-stagger-ready] .lp-hero__text,
+  .lp-hero[data-stagger-ready] .lp-hero__actions,
+  .lp-hero[data-stagger-ready] .lp-hero__note {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

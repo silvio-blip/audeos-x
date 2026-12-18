@@ -1,5 +1,6 @@
 // Utilitários de exportação offline: FFT por frame, RNG determinístico,
 // conversão Annex-B -> AVCC e muxer MP4 mínimo (H.264 + AAC).
+import { AUDIO_MAX_DB, AUDIO_MIN_DB } from './audioEngine';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
@@ -48,19 +49,16 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
 const FFT_N = 2048;
 const fftRe = new Float32Array(FFT_N);
 const fftIm = new Float32Array(FFT_N);
-// Janela Blackman-Harris (a mesma do AnalyserNode) + normalização pela soma/2.
+// Janela Blackman (mesma especificação do Web Audio AnalyserNode)
 const fftWin = new Float32Array(FFT_N);
-const fftWinNorm = (() => {
-  let sum = 0;
+(() => {
   for (let i = 0; i < FFT_N; i++) {
-    const w = 0.35875
-      - 0.48829 * Math.cos((2 * Math.PI * i) / (FFT_N - 1))
-      + 0.14128 * Math.cos((4 * Math.PI * i) / (FFT_N - 1))
-      - 0.01168 * Math.cos((6 * Math.PI * i) / (FFT_N - 1));
-    fftWin[i] = w;
-    sum += w;
+    fftWin[i] =
+      0.35875 -
+      0.48829 * Math.cos((2 * Math.PI * i) / (FFT_N - 1)) +
+      0.14128 * Math.cos((4 * Math.PI * i) / (FFT_N - 1)) -
+      0.01168 * Math.cos((6 * Math.PI * i) / (FFT_N - 1));
   }
-  return sum / 2;
 })();
 
 // Escreve em `out` (1024 bytes) as magnitudes equivalentes a getByteFrequencyData
@@ -102,11 +100,16 @@ export function computeFrameBytes(samples: Float32Array, centerSample: number, o
       }
     }
   }
-  // Mapeamento dB -> byte igual ao AnalyserNode (min -100, max -30), sem reforço extra.
+  // Mapeamento dB -> byte idêntico ao AnalyserNode (1/N e min/max dB partilhados).
+  const LOG10_20 = 20 / Math.LN10;
+  const dbSpan = Math.max(1, AUDIO_MAX_DB - AUDIO_MIN_DB);
+  const invN = 1 / N;
   for (let k = 0; k < H; k++) {
-    const mag = Math.hypot(fftRe[k], fftIm[k]) / fftWinNorm;
-    const db = 20 * Math.log10(mag + 1e-7);
-    out[k] = clamp(((db + 100) / 70) * 255, 0, 255);
+    const re = fftRe[k];
+    const im = fftIm[k];
+    const mag = Math.sqrt(re * re + im * im) * invN;
+    const db = Math.log(mag + 1e-10) * LOG10_20;
+    out[k] = clamp(((db - AUDIO_MIN_DB) / dbSpan) * 255, 0, 255);
   }
 }
 
