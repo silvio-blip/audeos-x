@@ -230,6 +230,7 @@ async function initTikTokPublish(
 }> {
   const creatorInfo = await getCreatorInfo(accessToken, publishMode);
   const privacyLevel = creatorInfo.privacyLevel;
+  const chunkPlan = computeChunkPlan(videoSize > 0 ? videoSize : 0);
 
   const initEndpoint =
     publishMode === "direct"
