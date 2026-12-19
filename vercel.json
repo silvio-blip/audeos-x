@@ -4,6 +4,7 @@
     { "src": "/api/tiktok-audio", "dest": "/api/tiktok-audio" },
     { "src": "/assets/(.*)", "dest": "/assets/$1" },
     { "src": "/static/(.*)", "dest": "/static/$1" },
+    { "src": "/(.*\\.(mp4|webm|ogg|jpg|jpeg|png|gif|svg|ico|woff|woff2|ttf|eot))", "dest": "/$1" },
     { "src": "/termos", "dest": "/index.html" },
     { "src": "/privacidade", "dest": "/index.html" },
     { "src": "/(.*)", "dest": "/index.html" }
