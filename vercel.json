@@ -1,14 +1,9 @@
 {
   "trailingSlash": false,
   "routes": [
-    { "src": "/api/tiktok-audio", "dest": "/api/tiktok-audio.ts" },
+    { "src": "/api/tiktok-audio", "dest": "/api/tiktok-audio" },
     { "src": "/termos", "dest": "/index.html" },
     { "src": "/privacidade", "dest": "/index.html" },
     { "src": "/(.*)", "dest": "/index.html" }
-  ],
-  "rewrites": [
-    { "source": "/termos", "destination": "/index.html" },
-    { "source": "/privacidade", "destination": "/index.html" },
-    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

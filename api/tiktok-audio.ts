@@ -162,9 +162,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
-    // Node.js readable stream from Web ReadableStream
-    const nodeStream = (bodyStream as any) as NodeJS.ReadableStream;
-    nodeStream.pipe(res);
+    try {
+      const reader = bodyStream.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value!);
+      }
+      res.end();
+    } catch {
+      if (!res.writableEnded) res.end();
+    }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Erro interno";
     console.error("[tiktok-api] unexpected error:", message);
